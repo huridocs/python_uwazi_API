@@ -65,7 +65,9 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
     )
     if report is not None:
         changed_ids = {entry.shared_id for entry in report.entries()}
-        changed_in_uwazi: int | None = report.total()
+        # An incomplete scan cannot claim "no changes": report the scan as
+        # unavailable instead of a false zero (the rows it did see still refresh).
+        changed_in_uwazi = None if report.languages_failed else report.total()
     else:
         # Without a scan we cannot name what changed. Invalidate everything the
         # run already knows about (rows + baseline) so no stale raw can be

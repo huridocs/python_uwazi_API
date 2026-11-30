@@ -35,3 +35,28 @@ def search_page_sizes(
         yield offset, size
         offset += size
         remaining -= size
+
+
+def scan_page_sizes(
+    page_size: int = MAX_RESULT_WINDOW,
+    window: int = MAX_RESULT_WINDOW,
+) -> Iterator[tuple[int, int]]:
+    """Yield ``(from, size)`` requests walking EVERY page the window allows.
+
+    Unlike :func:`search_page_sizes` (a total budget), this plans a full scan:
+    it keeps paging until the window is reached, so a caller reading a large set
+    gets the maximal reachable prefix. Every yielded pair still satisfies
+    ``from + size <= window``, which is the invariant Elasticsearch enforces.
+
+    Reaching the end of this plan is NOT proof of exhaustion: a caller whose
+    last page came back full must report the scan as INCOMPLETE (the window is
+    a hard limit, not the end of the data) and must never infer deletions from
+    the rows it did not see. ``page_size <= 0`` is clamped to one row so the
+    plan always advances.
+    """
+    step = min(max(page_size, 1), window)
+    offset = 0
+    while offset < window:
+        size = min(step, window - offset)
+        yield offset, size
+        offset += size

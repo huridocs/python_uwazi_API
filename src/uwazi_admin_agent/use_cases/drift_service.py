@@ -49,7 +49,7 @@ from uwazi_admin_agent.domain.file_restore import extract_file_refs
 from uwazi_admin_agent.domain.suggestion import SuggestionFilter
 from uwazi_admin_agent.ports.backup_store_port import BackupStorePort
 from uwazi_admin_agent.ports.cache_invalidation_port import CacheInvalidationPort
-from uwazi_admin_agent.ports.drift_probe_port import DriftProbePort
+from uwazi_admin_agent.ports.drift_probe_port import SEARCH_RESULT_WINDOW, DriftProbePort
 from uwazi_admin_agent.ports.drift_store_port import DriftStorePort
 from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
 
@@ -60,6 +60,14 @@ DRIFT_PROBE_LIMIT: int = 10
 # is unknown/untemplated). Injected so the use case never reaches into the API
 # adapter's ``.client`` attribute.
 TemplateIdResolver = Callable[[str | None], str | None]
+
+# The verdict when a non-empty template has no baseline rows: the capture that
+# should have filled it could not scan the template (its rows exceed the search
+# window), so "no probe found drift" says nothing.
+BASELINE_UNUSABLE_DETAIL: str = (
+    "drift cannot be verified — no baseline was captured for this template; "
+    f"a search can cover at most {SEARCH_RESULT_WINDOW:,} entities"
+)
 
 
 def unfiltered() -> SuggestionFilter:
@@ -95,6 +103,31 @@ def baseline_max(store: DriftStorePort, run_id: str) -> int | None:
     """The baseline's max editDate overall (None when empty or nothing recorded)."""
     values = [row.edit_date for row in store.drift_baseline(run_id) if row.edit_date is not None]
     return max(values) if values else None
+
+
+def baseline_capture_verdict(
+    scan_failed: list[str],
+    scan_incomplete: list[str],
+) -> tuple[DriftStatus, str] | None:
+    """The state to persist when a baseline capture missed languages (pure).
+
+    ``None`` means every language was captured completely, so the caller may
+    replace the stored baseline. A scan that failed outright is retryable
+    (UNKNOWN); one that reached the search window is a hard limit (ERROR),
+    because retrying cannot see the entities past it.
+    """
+    if not scan_failed and not scan_incomplete:
+        return None
+    labels = ", ".join([*scan_failed, *scan_incomplete])
+    detail = f"baseline incomplete ({labels})"
+    if scan_incomplete:
+        return DriftStatus.ERROR, f"{detail} — template exceeds the {SEARCH_RESULT_WINDOW:,}-hit search window"
+    return DriftStatus.UNKNOWN, detail
+
+
+def baseline_missing(baseline_entries: int, live_count: int | None) -> bool:
+    """True when a non-empty template has no baseline rows to compare (pure)."""
+    return baseline_entries == 0 and (live_count or 0) > 0
 
 
 def run_removed_ids(manifest: Any) -> set[str]:
@@ -199,7 +232,12 @@ def scan_drift_report(
     template_id: str,
     now: datetime,
 ) -> DriftReport:
-    """Full paged diff against the baseline for one resolved template id."""
+    """Full paged diff against the baseline for one resolved template id.
+
+    A language the scan cannot cover completely (failure, or the template's rows
+    exceed the search window) is reported in ``languages_failed`` and its unseen
+    ids are never classified as missing.
+    """
     manifest = backup_store.load_manifest(run_id)
     aliases = {entry.shared_id: entry.restored_shared_id for entry in manifest.deleted if entry.restored_shared_id}
     run_written = {e.shared_id for e in (*manifest.modified, *manifest.created, *manifest.deleted)}
@@ -208,12 +246,20 @@ def scan_drift_report(
     scan_failed: list[str] = []
     for language in languages:
         try:
-            scanned = drift_probe.scan_template(template_id, language)
+            scan = drift_probe.scan_template(template_id, language)
         except Exception as exc:  # noqa: BLE001 — one language failing keeps the others
             logger.warning("table refresh drift scan failed {}: {}", language, exc)
             scan_failed.append(language)
             continue
-        live.extend({"shared_id": shared_id, "edit_date": edit_date} for shared_id, edit_date in scanned.items())
+        if not scan.complete:
+            logger.warning(
+                "table refresh drift scan incomplete {} (template={}): reached the {}-hit search window",
+                language,
+                template_id,
+                SEARCH_RESULT_WINDOW,
+            )
+            scan_failed.append(language)
+        live.extend({"shared_id": shared_id, "edit_date": edit_date} for shared_id, edit_date in scan.entries.items())
     try:
         file_entries = file_drift_entries(store, entity_repository, cache, run_id)
     except Exception as exc:  # noqa: BLE001 — file drift is additive; the editDate diff still stands
@@ -240,8 +286,15 @@ def sync_drift_baseline(
     """Record ``(sharedId, language) -> editDate`` for the run's template snapshot.
 
     Paged ``/api/v2/search`` per covered language, editDate + sharedId only.
-    Returns the number of baseline rows written. Called after generation and
-    after each apply, so the baseline never flags the run's own writes.
+    Returns the number of baseline rows written — 0 when the capture is not
+    complete, because a partial capture is never persisted.
+
+    A language that fails, or a template whose rows exceed the search window,
+    leaves the EXISTING baseline in place. Replacing it with the partial rows
+    would delete every entry the scan could not reach; the next probe would then
+    have nothing to compare and could report "Up to date" over an empty
+    baseline. Called after generation and after each apply, so the baseline
+    never flags the run's own writes.
     """
     if drift_probe is None:
         logger.warning("drift probe not wired — baseline not synced for {}", run_id)
@@ -252,16 +305,25 @@ def sync_drift_baseline(
     languages = languages_for_run(run_id, store)
     rows: list[DriftBaselineRow] = []
     scan_failed: list[str] = []
+    scan_incomplete: list[str] = []
     try:
         if template_id:
             for language in languages:
                 try:
-                    scanned = drift_probe.scan_template(template_id, language)
+                    scan = drift_probe.scan_template(template_id, language)
                 except Exception as exc:  # noqa: BLE001 — one language failing keeps the others
                     logger.warning("drift baseline scan failed {}: {}", language, exc)
                     scan_failed.append(language)
                     continue
-                for shared_id, edit_date in scanned.items():
+                if not scan.complete:
+                    logger.warning(
+                        "drift baseline scan incomplete {} (template={}): reached the {}-hit search window",
+                        language,
+                        template_id,
+                        SEARCH_RESULT_WINDOW,
+                    )
+                    scan_incomplete.append(language)
+                for shared_id, edit_date in scan.entries.items():
                     rows.append(
                         DriftBaselineRow(
                             run_id=run_id,
@@ -292,22 +354,22 @@ def sync_drift_baseline(
     except Exception as exc:  # noqa: BLE001 — baseline failure leaves no drift verdict
         logger.warning("drift baseline sync failed for {}: {}", run_id, exc)
         return 0
-    store.replace_drift_baseline(run_id, rows)
-    # The sync re-captured everything the probe compares against, from live
-    # Uwazi, moments ago — but only for the languages that scanned. A language
-    # that failed leaves a HOLE in that baseline, so the honest verdict is
-    # UNKNOWN ("not checked yet"), never "Up to date": claiming VALID over a
-    # partial capture would hide exactly the drift this feature exists to catch.
-    if scan_failed:
+    verdict = baseline_capture_verdict(scan_failed, scan_incomplete)
+    if verdict is not None:
+        status, detail = verdict
+        prior = store.drift_state(run_id)
         store.set_drift_state(
             run_id,
-            status=DriftStatus.UNKNOWN,
+            status=status,
             checked_at=now,
             checked_by="sync",
-            live_count=live_count,
-            detail=f"baseline incomplete ({', '.join(scan_failed)})",
+            # Keep the previous count so a later probe still sees count-only
+            # drift instead of silently accepting the new total as expected.
+            live_count=prior.live_count if prior is not None else None,
+            detail=detail,
         )
-        return len(rows)
+        return 0
+    store.replace_drift_baseline(run_id, rows)
     # Complete capture: the table cannot be stale relative to a baseline taken
     # from live Uwazi a moment ago, so the post-Run/post-revert banner must read
     # "Up to date" — not an internal "baseline synced" caption.
@@ -335,9 +397,13 @@ def check_drift(
     """Check whether Uwazi drifted since the baseline; persist + return the verdict.
 
     Cheap first (probe + count, one request per language + one count); only a
-    flagged probe pays the full paged diff. Any failure flips the verdict to
-    ERROR — the banner says so and the check can be retried; correctness never
-    relies on a failed probe's silence.
+    flagged probe pays the full paged diff. A scan that cannot cover a language
+    (failure, or a template whose rows exceed the search window) is reported as
+    an incomplete comparison — the probe's flag is never presented as a
+    confirmed, complete diff. Any failure flips the verdict to ERROR — the
+    banner says so and the check can be retried; correctness never relies on a
+    failed probe's silence. A template with no usable baseline reads ERROR too:
+    an empty baseline over a non-empty template must never read as VALID.
     """
     now = datetime.now(timezone.utc)
     if drift_probe is None:
@@ -417,18 +483,25 @@ def check_drift(
             try:
                 live: list[dict[str, Any]] = []
                 scan_failed: list[str] = []
+                scan_incomplete: list[str] = []
                 for language in [lang for lang in languages if lang not in languages_failed]:
                     try:
-                        scanned = drift_probe.scan_template(template_id, language)
+                        scan = drift_probe.scan_template(template_id, language)
                     except Exception:  # noqa: BLE001
                         scan_failed.append(language)
                         continue
-                    live.extend({"shared_id": sid, "edit_date": dt} for sid, dt in scanned.items())
+                    if not scan.complete:
+                        scan_incomplete.append(language)
+                    live.extend({"shared_id": sid, "edit_date": dt} for sid, dt in scan.entries.items())
+                # A probe-failed language was never scanned: it must count as
+                # failed here too, or every one of its baseline rows reads as
+                # "Deleted in Uwazi" although nothing was checked.
+                unscanned = list(dict.fromkeys([*languages_failed, *scan_failed, *scan_incomplete]))
                 report = build_report(
                     live=live,
                     baseline=baseline_map,
                     excluded_ids=run_written,
-                    languages_failed=scan_failed,
+                    languages_failed=unscanned,
                     checked_at=now,
                     files=file_entries,
                     aliases=aliases,
@@ -454,7 +527,7 @@ def check_drift(
                     )
                     final_valid = store.drift_state(run_id)
                     return final_valid or DriftStateRow(run_id=run_id, status=DriftStatus.VALID, checked_at=now)
-                detail = drift_detail(report)
+                summary = drift_detail(report)
                 status = DriftStatus.DRIFTED
                 store.set_drift_state(
                     run_id,
@@ -463,7 +536,7 @@ def check_drift(
                     checked_by=by,
                     baseline_max_edit_date=baseline_max_edit_date,
                     live_count=live_count_stored,
-                    detail=detail,
+                    detail=summary,
                 )
                 return store.drift_state(run_id) or DriftStateRow(run_id=run_id, status=status, checked_at=now)
             except Exception as exc:
@@ -482,6 +555,13 @@ def check_drift(
         if languages_failed or count_failed:
             status = DriftStatus.ERROR
             detail: str | None = f"probe failed ({', '.join([*languages_failed] or ['count'])}) — retry"
+        elif baseline_missing(len(baseline_map), live_count):
+            # The probe saw nothing because it had nothing to compare: the
+            # capture that should have filled the baseline hit the search
+            # window. Claiming "Up to date" here would hide every edit on a
+            # template too large to scan.
+            status = DriftStatus.ERROR
+            detail = BASELINE_UNUSABLE_DETAIL
         else:
             status = DriftStatus.VALID
             detail = None
@@ -510,7 +590,12 @@ def check_drift(
 
 
 def drift_detail(report: DriftReport) -> str:
-    """The banner's one-line drift summary (pure)."""
+    """The banner's one-line drift summary, naming an incomplete comparison (pure).
+
+    A probe can flag drift (a count move, a recent editDate) that the full scan
+    cannot classify because the template outgrew the search window. The banner
+    must say so instead of rendering "Out of date" with no explanation.
+    """
     parts: list[str] = []
     if report.modified:
         parts.append(f"{len(report.modified)} {MODIFIED_LABEL.lower()}")
@@ -523,7 +608,11 @@ def drift_detail(report: DriftReport) -> str:
         parts.append(f"{len(report.new)} {NEW_LABEL.lower()}")
     if report.missing:
         parts.append(f"{len(report.missing)} {MISSING_LABEL.lower()}")
-    return ", ".join(parts)
+    detail = ", ".join(parts)
+    if not report.languages_failed:
+        return detail
+    note = f"comparison incomplete ({', '.join(report.languages_failed)})"
+    return f"{detail}; {note}" if detail else f"drift detected — {note}"
 
 
 def refresh_baseline_after_run(
@@ -541,9 +630,12 @@ def refresh_baseline_after_run(
 
 
 __all__ = [
+    "BASELINE_UNUSABLE_DETAIL",
     "DRIFT_PROBE_LIMIT",
     "TemplateIdResolver",
+    "baseline_capture_verdict",
     "baseline_max",
+    "baseline_missing",
     "baseline_rows_from_store",
     "check_drift",
     "dominant_template_name",

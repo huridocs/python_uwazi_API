@@ -18,6 +18,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     drift_text_classes,
 )
 from uwazi_admin_agent.drivers.web.run_service import _drift_detail
+from uwazi_admin_agent.ports.drift_probe_port import TemplateScan
 
 
 def _now() -> datetime:
@@ -265,13 +266,18 @@ def test_run_removed_ids_covers_deletes_and_already_reverted_creates() -> None:
 class _SyncProbe:
     """A real (non-mock) drift probe over a literal template scan."""
 
-    def __init__(self, fail_languages: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        fail_languages: frozenset[str] = frozenset(),
+        incomplete_languages: frozenset[str] = frozenset(),
+    ) -> None:
         self._fail = fail_languages
+        self._incomplete = incomplete_languages
 
-    def scan_template(self, template_id: str, language: str) -> dict[str, int | None]:
+    def scan_template(self, template_id: str, language: str) -> TemplateScan:
         if language in self._fail:
             raise RuntimeError(f"scan failed for {language}")
-        return {"a": 100}
+        return TemplateScan(entries={"a": 100}, complete=language not in self._incomplete)
 
     def count_by_template(self, template_id: str) -> int:
         return 1
@@ -334,3 +340,72 @@ def test_a_partial_baseline_capture_never_claims_up_to_date(tmp_path) -> None:
     assert state is not None
     assert state.status is DriftStatus.UNKNOWN
     assert state.detail == "baseline incomplete (es)"
+
+
+def test_baseline_capture_verdict_is_none_only_when_every_language_scanned() -> None:
+    from uwazi_admin_agent.use_cases import drift_service
+
+    assert drift_service.baseline_capture_verdict([], []) is None
+
+
+def test_an_incomplete_baseline_capture_is_a_hard_error_naming_the_window() -> None:
+    """A template past the search window cannot be scanned by retrying, so the
+    verdict is ERROR (not the retryable UNKNOWN a network failure gets)."""
+    from uwazi_admin_agent.domain.drift import DriftStatus
+    from uwazi_admin_agent.use_cases import drift_service
+
+    status, detail = drift_service.baseline_capture_verdict([], ["en"])
+
+    assert status is DriftStatus.ERROR
+    assert detail.startswith("baseline incomplete (en)")
+    assert "10,000-hit search window" in detail
+
+
+def test_a_failed_baseline_capture_stays_retryable() -> None:
+    from uwazi_admin_agent.domain.drift import DriftStatus
+    from uwazi_admin_agent.use_cases import drift_service
+
+    assert drift_service.baseline_capture_verdict(["es"], []) == (DriftStatus.UNKNOWN, "baseline incomplete (es)")
+
+
+def test_a_non_empty_template_with_no_baseline_never_reads_as_valid() -> None:
+    """The probe saw no drift because it had nothing to compare: an empty
+    baseline over a non-empty template must never render as "Up to date"."""
+    from uwazi_admin_agent.use_cases import drift_service
+
+    assert drift_service.baseline_missing(0, 12_000) is True
+    assert drift_service.baseline_missing(0, 0) is False
+    assert drift_service.baseline_missing(3, 12_000) is False
+    # A failed count cannot prove the template is non-empty.
+    assert drift_service.baseline_missing(0, None) is False
+    assert "drift cannot be verified" in drift_service.BASELINE_UNUSABLE_DETAIL
+
+
+def test_drift_detail_names_an_incomplete_comparison() -> None:
+    """A probe can flag drift the truncated scan cannot classify; the banner
+    must say so instead of rendering "Out of date" with an empty detail."""
+    from uwazi_admin_agent.use_cases import drift_service
+
+    report = build_report(
+        live=[],
+        baseline={"a": 1},
+        excluded_ids=set(),
+        languages_failed=["en"],
+        checked_at=_now(),
+    )
+
+    assert drift_service.drift_detail(report) == "drift detected — comparison incomplete (en)"
+
+
+def test_drift_detail_keeps_the_counts_and_adds_the_incomplete_note() -> None:
+    from uwazi_admin_agent.use_cases import drift_service
+
+    report = build_report(
+        live=[{"shared_id": "a", "edit_date": 99}],
+        baseline={"a": 1},
+        excluded_ids=set(),
+        languages_failed=["en"],
+        checked_at=_now(),
+    )
+
+    assert drift_service.drift_detail(report) == "1 modified in uwazi; comparison incomplete (en)"

@@ -13,14 +13,16 @@ Two levels, cheapest first:
   of those ``editDate`` values post-dating the run's baseline — excluding the
   ids the run itself wrote — or a changed count signals drift. Two small
   round-trips, answers "is the table still valid?".
-* **Scan** (:class:`DriftReport`): a paged ``/api/v2/search`` over the whole
-  template collecting only ``sharedId``/``editDate`` (~tens of bytes per hit),
-  whose diff against the baseline classifies each drift into **modified**
-  (editDate advanced), **missing** (deleted in Uwazi) and **new** (created in
-  Uwazi but absent from the baseline). A fourth kind, **files**, comes from the
-  separate targeted file-set comparison (:mod:`uwazi_admin_agent.domain.file_drift`):
-  attaching a supporting file does not bump ``editDate``, so editDate alone can
-  never see it.
+* **Scan** (:class:`DriftReport`): a paged ``/api/v2/search`` over the template
+  collecting only ``sharedId``/``editDate`` (~tens of bytes per hit), whose diff
+  against the baseline classifies each drift into **modified** (editDate
+  advanced), **missing** (deleted in Uwazi) and **new** (created in Uwazi but
+  absent from the baseline). Every page stays inside Elasticsearch's result
+  window (``from + size <= 10 000``); a template whose rows exceed the window
+  is reported as incomplete and its unseen ids are never called missing. A
+  fourth kind, **files**, comes from the separate targeted file-set comparison
+  (:mod:`uwazi_admin_agent.domain.file_drift`): attaching a supporting file
+  does not bump ``editDate``, so editDate alone can never see it.
 
 Baseline bookkeeping: :class:`DriftBaseline` is the per-(sharedId, language)
 ``editDate`` snapshot recorded at discover/sync time, and
@@ -179,7 +181,10 @@ class DriftReport(BaseModel):
     checked_at: datetime = Field(description="When the scan ran (UTC).")
     languages_failed: list[str] = Field(
         default_factory=list,
-        description="Languages whose scan failed (their ids kept as present, so no false 'deleted').",
+        description=(
+            "Languages that could not be compared (probe/scan failed, or the scan hit the result window); "
+            "their ids are kept as present, so no false 'deleted'."
+        ),
     )
 
     def entries(self) -> list[DriftEntry]:

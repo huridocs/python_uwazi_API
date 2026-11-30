@@ -7,6 +7,11 @@ to the two fields the comparison needs (``buildQuery`` maps ``query.fields``
 onto Elastic ``_source.includes``); ``sort=-editDate`` rides the indexed
 ``editDate.sort`` sub-field; ``page.limit``/``page.offset`` drive pagination.
 
+The full scan never asks for a page whose ``offset + size`` exceeds
+Elasticsearch's result window (a widened request is rejected outright), and a
+scan that reaches the window reports itself incomplete instead of presenting a
+truncated prefix as the whole template.
+
 ``count_by_template`` goes to ``/api/v2/entities/count_by_template``
 (the Mongo distinct-sharedId count) — the deletion signal ``editDate`` can
 never show.
@@ -21,12 +26,11 @@ from __future__ import annotations
 import json
 from typing import Any, override
 
-from loguru import logger
-
-from uwazi_admin_agent.ports.drift_probe_port import DriftProbePort
+from uwazi_admin_agent.ports.drift_probe_port import DriftProbePort, TemplateScan
 from uwazi_api.client import UwaziClient
+from uwazi_api.domain.search_pages import MAX_RESULT_WINDOW, scan_page_sizes
 
-_MAX_RESULT_WINDOW: int = 10000  # Elastic's index.max_result_window
+_RECENT_SORT: str = "-editDate"  # the indexed ``editDate.sort`` sub-field
 
 
 def _parse_dates(rows: list[dict[str, Any]]) -> dict[str, int | None]:
@@ -55,8 +59,15 @@ class UwaziDriftProbe(DriftProbePort):
     def __init__(self, client: UwaziClient) -> None:
         self._client: UwaziClient = client
 
-    def _search(self, template_id: str, language: str, limit: int, sort: bool) -> dict[str, int | None]:
-        """One paged ``/api/v2/search`` call reduced to sharedId/editDate."""
+    def _search_rows(
+        self,
+        template_id: str,
+        language: str,
+        limit: int,
+        offset: int = 0,
+        sort: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """One ``/api/v2/search`` request's raw hits (``sharedId``/``editDate`` fields)."""
         params: list[tuple[str, Any]] = [
             ("filter[template]", template_id),
             ("fields[]", "sharedId"),
@@ -64,7 +75,9 @@ class UwaziDriftProbe(DriftProbePort):
             ("page[limit]", limit),
         ]
         if sort:
-            params.append(("sort", "-editDate"))
+            params.append(("sort", sort))
+        if offset:
+            params.append(("page[offset]", offset))
         response = self._client.http.request_adapter.get(
             url=f"{self._client.http.url}/api/v2/search",
             headers={**self._client.http.headers, "Accept-Language": language},
@@ -75,50 +88,34 @@ class UwaziDriftProbe(DriftProbePort):
             body = response.content.decode("utf-8", errors="replace")
             raise RuntimeError(f"drift search failed: status={response.status_code}, body={body[:300]}")
         data = json.loads(response.content).get("data", [])
-        return _parse_dates(data if isinstance(data, list) else [])
+        return data if isinstance(data, list) else []
 
     @override
     def probe_recent(self, template_id: str, language: str, limit: int = 10) -> dict[str, int | None]:
-        return self._search(template_id, language, limit, sort=True)
+        return _parse_dates(self._search_rows(template_id, language, limit, sort=_RECENT_SORT))
 
     @override
-    def scan_template(self, template_id: str, language: str, page_size: int = 10000) -> dict[str, int | None]:
-        """Paged full scan (unsorted; the window cap forces one page per 10k)."""
-        collected: dict[str, int | None] = {}
-        offset = 0
-        size = min(page_size, _MAX_RESULT_WINDOW)
-        while True:
-            page = self._search_with_offset(template_id, language, size, offset)
-            if not page:
-                break
-            collected.update(page)
-            if len(page) < size:
-                break
-            offset += size
-            if offset >= _MAX_RESULT_WINDOW * 10:  # defensive runaway cap
-                logger.warning("drift scan hit 100k cap template={}", template_id)
-                break
-        return collected
+    def scan_template(
+        self,
+        template_id: str,
+        language: str,
+        page_size: int = MAX_RESULT_WINDOW,
+    ) -> TemplateScan:
+        """Paged scan that never requests a page outside the result window.
 
-    def _search_with_offset(self, template_id: str, language: str, limit: int, offset: int) -> dict[str, int | None]:
-        params: list[tuple[str, Any]] = [
-            ("filter[template]", template_id),
-            ("fields[]", "sharedId"),
-            ("fields[]", "editDate"),
-            ("page[limit]", limit),
-            ("page[offset]", offset),
-        ]
-        response = self._client.http.request_adapter.get(
-            url=f"{self._client.http.url}/api/v2/search",
-            headers={**self._client.http.headers, "Accept-Language": language},
-            params=params,
-            cookies={"locale": language},
-        )
-        if response.status_code != 200:
-            body = response.content.decode("utf-8", errors="replace")
-            raise RuntimeError(f"drift scan failed: status={response.status_code}, body={body[:300]}")
-        data = json.loads(response.content).get("data", [])
-        return _parse_dates(data if isinstance(data, list) else [])
+        :func:`scan_page_sizes` plans ``(offset, size)`` pairs satisfying
+        ``offset + size <= index.max_result_window``. A page shorter than asked
+        for proves exhaustion (``complete=True``); a plan that ends at the
+        window cannot prove it, so the result is the reachable prefix with
+        ``complete=False`` — never a silent "everything else is gone".
+        """
+        collected: dict[str, int | None] = {}
+        for offset, size in scan_page_sizes(page_size):
+            rows = self._search_rows(template_id, language, size, offset, _RECENT_SORT)
+            collected.update(_parse_dates(rows))
+            if len(rows) < size:
+                return TemplateScan(entries=collected, complete=True)
+        return TemplateScan(entries=collected, complete=False)
 
     @override
     def count_by_template(self, template_id: str) -> int:
