@@ -40,6 +40,7 @@ from uwazi_admin_agent.drivers.web.session import (
 )
 
 from .header import brand_home, instance_badge
+from .status_display import run_status_label
 from .theme import install_theme
 
 _STEP_COLORS: dict[str, str] = {
@@ -92,7 +93,9 @@ def _build_page(task_id: str) -> None:
                 ui.link("Tasks", page_link("/app")).classes("breadcrumb-link")
                 ui.icon("chevron_right").classes("breadcrumb-chevron")
                 ui.label(view.name).classes("breadcrumb-current")
-                ui.badge(view.status).props(f"color={_task_color(view.status)}").classes("q-ml-sm status-pill")
+                ui.badge(run_status_label(view.status)).props(f"color={_task_color(view.status)}").classes(
+                    "q-ml-sm status-pill"
+                )
         with ui.row().classes("items-center gap-2 no-wrap"):
             instance_badge(instance)
             ui.button("Revert task", icon="undo", on_click=lambda: _revert_task(state)).props("outline no-caps").classes(
@@ -147,7 +150,7 @@ def _step_card(state: dict[str, Any], step: StepView, view: TaskView) -> None:
             with ui.row().classes("items-center gap-2 no-wrap"):
                 ui.label(f"{step.step_no}. {step.title}").classes("uw-step-title")
                 status = step.status.value if step.status is not None else "missing"
-                ui.badge(status).props(f"color={_STEP_COLORS.get(status, 'grey')}").classes("status-pill")
+                ui.badge(run_status_label(status)).props(f"color={_STEP_COLORS.get(status, 'grey')}").classes("status-pill")
             with ui.row().classes("items-center no-wrap gap-1"):
                 ui.button(
                     "Review",

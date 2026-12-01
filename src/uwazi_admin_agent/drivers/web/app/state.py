@@ -16,6 +16,7 @@ from uwazi_admin_agent.drivers.web import operation_gate
 from uwazi_admin_agent.drivers.web import review_page as _review_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web import task_page as _task_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web.session import client_is_active, session_is_active
+from uwazi_admin_agent.drivers.web.status_display import run_status_label
 
 _STATUS_COLORS: dict[str, str] = {
     "creating": "blue-grey",
@@ -35,7 +36,7 @@ _STATUS_COLORS: dict[str, str] = {
 
 def _status_label(status: str) -> str:
     """Operator-facing label for a run/in-flight status (pure)."""
-    return (status or "").replace("_", " ").strip().capitalize()
+    return run_status_label(status)
 
 
 _ABORT: object = object()

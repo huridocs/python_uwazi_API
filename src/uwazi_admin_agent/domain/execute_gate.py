@@ -71,8 +71,8 @@ def decide_execute_gate(status: RunStatus, has_touch_set: bool) -> ExecuteGateDe
     bytes that are its only path back (the operator must revert first, or
     create a new task); with an EMPTY touch set they are allowed (defensive:
     nothing to lose, e.g. a no-op script ran). ``GENERATION_FAILED`` is
-    refused (no script to run), and ``NOT_PLANNED`` is refused (the prompt-only
-    task has no script yet; it must be planned first). Everything else —
+    refused (no script to run), and ``NOT_PLANNED`` is refused (the draft has no
+    script yet; it must be prepared first). Everything else —
     ``PLANNED``, ``SNAPSHOTTED`` (pre-execution: snapshots happen inside
     execute, so a touch set there is stale), and ``REVERTED`` (the working
     cycle: revert -> re-execute) — is allowed, with ``needs_reset`` True when a
@@ -81,7 +81,7 @@ def decide_execute_gate(status: RunStatus, has_touch_set: bool) -> ExecuteGateDe
     if status == RunStatus.NOT_PLANNED:
         return ExecuteGateDecision(
             action="refuse",
-            reason="task is not planned yet; generate its plan first",
+            reason="task is still a draft; prepare it before running",
         )
     if status == RunStatus.FAILED:
         return ExecuteGateDecision(action="refuse", reason="run previously failed; revert the partial first")

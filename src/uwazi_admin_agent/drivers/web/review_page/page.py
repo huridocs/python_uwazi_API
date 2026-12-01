@@ -34,6 +34,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
     session_is_active,
 )
+from uwazi_admin_agent.drivers.web.status_display import run_status_label
 from uwazi_admin_agent.drivers.web.task_dialogs import script_dialog
 from uwazi_admin_agent.drivers.web.theme import install_theme
 
@@ -283,9 +284,9 @@ def _build_page(run_id: str) -> None:
 
     if detail.status is RunStatus.NOT_PLANNED:
         with ui.column().classes("w-full items-center justify-center min-h-screen gap-2"):
-            ui.label("This task is not planned yet").classes("text-h6")
+            ui.label("This task is still a draft").classes("text-h6")
             ui.label(
-                f"{run_id!r} has no script or review table yet. Go back to Tasks and choose “Plan task” "
+                f"{run_id!r} has no script or review table yet. Go back to Tasks and choose “Prepare task” "
                 "to generate them; it does not change Uwazi."
             ).classes("text-body2 text-grey-7")
             ui.button("Back to tasks", on_click=lambda: ui.navigate.to(page_link("/app"))).props(
@@ -397,7 +398,9 @@ def _top_bar(state: dict[str, Any], run_id: str, detail: Any, instance: str) -> 
             ui.link("Tasks", page_link("/app")).classes("breadcrumb-link")
             ui.icon("chevron_right").classes("breadcrumb-chevron")
             ui.label(run_id).classes("breadcrumb-current")
-            state["_status_badge"] = ui.badge(detail.status.value).props("color=grey-7").classes("q-ml-sm status-pill")
+            state["_status_badge"] = (
+                ui.badge(run_status_label(detail.status.value)).props("color=grey-7").classes("q-ml-sm status-pill")
+            )
     with ui.row().classes("items-center gap-2 no-wrap"):
         instance_badge(instance)
         _header_menu(state, run_id, has_script=bool(detail.script))

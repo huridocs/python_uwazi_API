@@ -138,7 +138,7 @@ def _build_runs_table() -> ui.table:
         f"""
         <q-td :props="props" class="text-no-wrap">
             <q-btn v-if="props.row.status === 'not_planned'" dense flat icon="play_arrow" color="primary"
-                   title="Plan task (AI)" :disable="props.row.busy" @click="$parent.$emit('plan', props.row)" />
+                   title="Prepare task (AI)" :disable="props.row.busy" @click="$parent.$emit('plan', props.row)" />
             <q-btn v-else dense flat icon="fact_check" color="grey-8" title="Review &amp; apply"
                    :disable="props.row.status === 'creating'"
                    @click="$parent.$emit('review', props.row)" />
@@ -185,7 +185,7 @@ def _build_row_menu() -> None:
         menu = ui.element("q-menu").props("touch-position auto-close")
         with menu:
             review_item = ui.menu_item("Review", lambda: _row_menu_action(_rowmenu_review))
-            plan_item = ui.menu_item("Plan task (AI)", lambda: _row_menu_action(_rowmenu_plan))
+            plan_item = ui.menu_item("Prepare task (AI)", lambda: _row_menu_action(_rowmenu_plan))
             retry_item = ui.menu_item("Retry generation", lambda: _row_menu_action(_rowmenu_retry))
             errors_item = ui.menu_item("Error details", lambda: _row_menu_action(_error_dialog))
             ui.separator()
@@ -320,7 +320,7 @@ def _selection_toolbar() -> None:
         ).tooltip("Download every task with its prompt and validated prompt as a CSV")
         ui.button("Import CSV", icon="upload", on_click=_import_tasks_csv).props("flat no-caps").classes(
             "uw-btn-ghost"
-        ).tooltip("Import tasks as “Not planned” from a CSV exported by this page (prompts only, no AI)")
+        ).tooltip("Import tasks as “Drafted” from a CSV exported by this page (prompts only, no AI)")
         context.client._delete_selected_button = delete_button  # noqa: SLF001 — per-client enable state
 
 
@@ -359,8 +359,8 @@ def _import_tasks_csv() -> None:
             dialog.props("persistent")
             modal_header(dialog, "Import tasks from CSV")
             ui.label(
-                "Tasks are imported as “Not planned”. No AI runs and nothing is written to Uwazi during import. "
-                "Use “Plan task” on a row when you are ready to generate its script and review table. "
+                "Tasks are imported as “Drafted”. No AI runs and nothing is written to Uwazi during import. "
+                "Use “Prepare task” on a row to generate its script and review table. "
                 "Status, counters and dates are ignored: the prompts are what is portable."
             ).classes("text-body2 text-grey-7")
             ui.upload(
@@ -409,8 +409,8 @@ async def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
     planned = assign_names(parsed.tasks, taken)
     dialog.close()
     message = (
-        f"Import {len(planned)} task(s) as “Not planned”? No AI runs during import; you can plan each one "
-        f"when ready. Names: {', '.join(name for name, _task in planned)}."
+        f"Import {len(planned)} task(s) as “Drafted”? No AI runs during import; you can prepare each one "
+        f"when you choose. Names: {', '.join(name for name, _task in planned)}."
     )
     if parsed.skipped:
         message += " Skipped rows: " + "; ".join(parsed.skipped) + "."
@@ -418,7 +418,7 @@ async def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
         "Import tasks",
         message,
         lambda: _import_tasks(planned, instance),
-        success_msg=f"Imported {len(planned)} task(s) as Not planned",
+        success_msg=f"Imported {len(planned)} task(s) as Drafted",
         instance=instance,
     )
 
@@ -438,15 +438,15 @@ def _import_tasks(planned: tuple[tuple[str, Any], ...], instance: str) -> Any:
 
 
 def _on_plan(e: Any) -> None:
-    """Open the plan confirmation for the row's task."""
+    """Open the preparation confirmation for the row's task."""
     run_id = e.args["name"] if isinstance(e.args, dict) else e.args
     _plan_task_dialog(run_id)
 
 
 def _plan_task_dialog(run_id: str) -> None:
-    """Show the saved prompt, then let the operator plan the task explicitly.
+    """Show the saved prompt, then let the operator prepare the task explicitly.
 
-    Planning is the normal AI generation pass (script + automatic planning
+    Preparation is the normal AI generation pass (script + automatic planning
     scan) — this dialog is the only trigger for an imported task. It does not
     write to Uwazi.
     """
@@ -459,22 +459,23 @@ def _plan_task_dialog(run_id: str) -> None:
         ui.notify(f"Failed to load task: {exc}", type="negative", multi_line=True)
         return
     if detail.status is not RunStatus.NOT_PLANNED:
-        ui.notify("This task is already planned", type="info")
+        ui.notify("This task is no longer a draft", type="info")
         return
     with context.client.layout:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl uw-dialog"):
             dialog.props("persistent")
-            modal_header(dialog, f"Plan task — {run_id}")
-            ui.label("This uses the AI to write the script and build the review table. It does not change Uwazi.").classes(
-                "text-body2 text-grey-7"
-            )
+            modal_header(dialog, f"Prepare task — {run_id}")
+            ui.label(
+                "This uses the AI to prepare the task: it writes the script and builds the review table. "
+                "It does not change Uwazi."
+            ).classes("text-body2 text-grey-7")
             ui.textarea(value=detail.prompt).props("readonly outlined").classes("w-full").style(
                 "min-height: 140px; max-height: 280px"
             )
             with ui.row().classes("uw-dialog-footer"):
                 ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
                 ui.button(
-                    "Plan task",
+                    "Prepare task",
                     icon="play_arrow",
                     on_click=lambda: _plan_task_confirmed(dialog, detail),
                 ).props("unelevated no-caps color=primary")
@@ -601,7 +602,7 @@ def _on_review(e: Any) -> None:
             return
     else:
         if detail.status is RunStatus.NOT_PLANNED:
-            ui.notify("This task is not planned yet — use “Plan task” first", type="warning")
+            ui.notify("This task is still a draft — use “Prepare task” first", type="warning")
             return
     ui.navigate.to(page_link(f"/review/{run_id}"))
 

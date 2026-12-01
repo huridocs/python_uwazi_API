@@ -187,7 +187,8 @@ def test_wizard_schema_keeps_title_even_without_common_properties() -> None:
 # --- run status labels --------------------------------------------------------
 
 
-def test_not_planned_status_reads_as_two_plain_words() -> None:
-    assert _status_label("not_planned") == "Not planned"
+def test_run_statuses_use_the_operator_friendly_names() -> None:
+    assert _status_label("not_planned") == "Drafted"
+    assert _status_label("planned") == "Ready"
     assert _status_label("generation_failed") == "Generation failed"
     assert _status_label("creating") == "Creating"

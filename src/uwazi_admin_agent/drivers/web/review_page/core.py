@@ -88,6 +88,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
     session_is_active,
 )
+from uwazi_admin_agent.drivers.web.status_display import run_status_label
 
 from .dialogs import _reason_dialog, _simple_confirm
 
@@ -1368,7 +1369,7 @@ def _refresh_run_badge(state: dict[str, Any]) -> None:
         detail = get_run(page_instance_url(), state["run_id"])
     except Exception:  # noqa: BLE001 — a badge refresh must not break the page
         return
-    badge.text = detail.status.value
+    badge.text = run_status_label(detail.status.value)
     badge.props(f"color={_RUN_STATUS_BADGE_COLORS.get(detail.status.value, 'grey-7')}")
 
 

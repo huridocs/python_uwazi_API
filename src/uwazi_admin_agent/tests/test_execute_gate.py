@@ -46,11 +46,11 @@ def test_generation_failed_refused() -> None:
     assert "generation" in decision.reason
 
 
-def test_not_planned_refused_until_it_is_planned() -> None:
+def test_drafted_refused_until_it_is_prepared() -> None:
     decision = decide_execute_gate(RunStatus.NOT_PLANNED, has_touch_set=False)
     assert decision.action == "refuse"
     assert decision.reason is not None
-    assert "not planned" in decision.reason
+    assert "draft" in decision.reason
 
 
 def test_gate_refuses_executed_with_touch_set() -> None:
