@@ -39,10 +39,11 @@ from uwazi_admin_agent.drivers.web.session import (
     session_is_active,
 )
 
-from .header import instance_badge
+from .header import brand_home, instance_badge
 from .theme import install_theme
 
 _STEP_COLORS: dict[str, str] = {
+    "not_planned": "blue-grey",
     "planned": "grey",
     "executed": "green",
     "verified": "blue",
@@ -85,11 +86,7 @@ def _build_page(task_id: str) -> None:
             ui.button(icon="arrow_back", on_click=lambda: ui.navigate.to(page_link("/app"))).props("flat round").classes(
                 "uw-btn-ghost"
             )
-            with ui.element("div").classes("brand-mark"):
-                ui.label("u")
-            with ui.column().classes("gap-0"):
-                ui.label("Uwazi Admin Agent").classes("brand-name")
-                ui.label("Task").classes("brand-sub")
+            brand_home(subtitle="Task")
             ui.element("div").classes("header-separator")
             with ui.row().classes("items-center gap-1 no-wrap"):
                 ui.link("Tasks", page_link("/app")).classes("breadcrumb-link")

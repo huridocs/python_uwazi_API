@@ -91,7 +91,10 @@ RULES
     same entities.
   - Copy template and property names EXACTLY as the schema spells them
     (Uwazi template names are case-sensitive), and only filter on properties
-    marked [filterable].
+    marked [filterable]. The internal date properties `creationDate` (label
+    "Date added") and `editDate` (label "Date modified") are [filterable] on
+    EVERY template by default even though they are not custom properties;
+    filter them with `date_from`/`date_to`.
   - Never hardcode a shared id unless the operator supplied it.
   - Bound the result: at most the requested number of entities.
   - Keep it short: one or two calls, no functions, no classes, no imports.

@@ -11,7 +11,24 @@ from __future__ import annotations
 
 from nicegui import ui
 
+from uwazi_admin_agent.drivers.web.instances import page_link
 from uwazi_admin_agent.drivers.web.session import page_instance_url
+
+
+def brand_home(*, subtitle: str = "", gap: str = "gap-3") -> None:
+    """Render the wordmark as a link to this instance's Tasks page.
+
+    The logo and the product name are one hit target: clicking either takes the
+    operator back to the task list, the app's home page. The whole row is an
+    anchor (not a click handler) so middle-click / open-in-new-tab keep working.
+    """
+    with ui.element("a").props(f'href="{page_link("/app")}"').classes(f"brand-link flex items-center {gap} no-wrap"):
+        with ui.element("div").classes("brand-mark"):
+            ui.label("u")
+        with ui.column().classes("gap-0"):
+            ui.label("Uwazi Admin Agent").classes("brand-name")
+            if subtitle:
+                ui.label(subtitle).classes("brand-sub")
 
 
 def instance_target(instance_url: str | None = None) -> str:
@@ -41,4 +58,4 @@ def instance_badge(instance_url: str | None = None) -> None:
         ui.link(target, target, new_tab=True).classes("header-instance-url")
 
 
-__all__ = ["instance_badge", "instance_target"]
+__all__ = ["brand_home", "instance_badge", "instance_target"]

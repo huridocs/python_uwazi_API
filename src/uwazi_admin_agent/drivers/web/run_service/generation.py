@@ -18,7 +18,7 @@ from uwazi_admin_agent.configuration import (
 )
 from uwazi_admin_agent.domain.generated_script import GeneratedScript
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
-from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus
+from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus, can_plan_run
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome
 from uwazi_admin_agent.domain.prompt_chat import ChatMessage, build_final_prompt_from_chat
 from uwazi_admin_agent.domain.prompt_revision import prompt_with_previous_script, script_repair_request
@@ -33,7 +33,7 @@ from uwazi_admin_agent.domain.suggestion import (
     SKIPPED_OP,
     SuggestionFilter,
 )
-from uwazi_admin_agent.drivers.runtime import build_runtime
+from uwazi_admin_agent.drivers.runtime import build_backup_store, build_runtime
 from uwazi_admin_agent.use_cases.generate_predictions_use_case import (
     GeneratePredictionsUseCase,
     PredictionPassError,
@@ -165,14 +165,23 @@ async def _create_and_generate(
     into the run row's live status caption.
     """
     name = validate_run_name(name)
-    # A run folder that already holds a manifest IS a task the operator can see
-    # and review. Generating into it would overwrite that run's script and
-    # manifest without adding anything to the table — which made a repeated
-    # generation look like "the second task was never created". The retry path
-    # deletes the failed run before calling here, so it is unaffected.
+    # A run folder that already holds a manifest IS a task the operator can see.
+    # Generating into it would overwrite that run's script and manifest without
+    # adding anything to the table — which made a repeated generation look like
+    # "the second task was never created". The retry path deletes the failed run
+    # before calling here, so it is unaffected. The ONE exception is a prompt-only
+    # imported task: planning it replaces ``NOT_PLANNED`` in place, and the
+    # stored prompt is the source of truth (never a caller's copy).
     existing = _paths(url).runs_path / name / "manifest.json"
     if existing.exists():
-        raise GenerateError(f"A run named {name!r} already exists — pick another name.")
+        try:
+            pending = build_backup_store(url).load_manifest(name)
+        except Exception as exc:  # noqa: BLE001 — a broken manifest is not planable
+            raise GenerateError(f"A run named {name!r} already exists and its manifest could not be read.") from exc
+        if not can_plan_run(pending.status):
+            raise GenerateError(f"A run named {name!r} already exists — pick another name.")
+        prompt = pending.prompt
+        validated_prompt = pending.validated_prompt
     # The holdout is resolved and frozen BEFORE the generation turn: sampling
     # reads the instance once, and from the moment the set exists every
     # authoring read through build_runtime excludes those entities. AFTER the

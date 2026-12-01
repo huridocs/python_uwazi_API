@@ -100,6 +100,14 @@ def test_clarify_prompt_restatement_is_phrased_as_a_proposal() -> None:
     assert "the task will suggest" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
 
 
+def test_clarify_prompt_marks_internal_dates_filterable_by_default() -> None:
+    """Date added/modified have no "Use as filter" setting but are filterable."""
+    assert "INTERNAL date properties" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+    assert '`creationDate` (label\n"Date added")' in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+    assert '`editDate` (label "Date modified")' in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+    assert "never\nsay they are not filterable" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+
+
 def test_clarify_prompt_forbids_any_question_about_the_stored_values() -> None:
     """A multi-value question must be about the value extracted from the INPUT,
     never about what is already stored on the entity.

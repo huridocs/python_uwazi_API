@@ -35,18 +35,21 @@ from .state import (
     _run_in_flight,
     _run_is_busy,
     _run_stage,
+    _status_label,
 )
 
 
 def _summary_to_row(run: RunSummary, instance: str) -> dict[str, Any]:
-    status = _run_in_flight(instance, run.run_id)
+    claim_status = _run_in_flight(instance, run.run_id)
+    status_value = claim_status or run.status.value
     return {
         "id": run.run_id,
         "name": run.run_id,
-        "status": status or run.status.value,
+        "status": status_value,
+        "status_label": _status_label(status_value),
         # The live work stage ("Running the extraction benchmark…"). Only an
         # in-flight claim has one; a finished run keeps a blank caption.
-        "stage": _run_stage(instance, run.run_id) if status else "",
+        "stage": _run_stage(instance, run.run_id) if claim_status else "",
         "created": run.created_at.strftime("%Y-%m-%d %H:%M"),
         # The numeric key the table sorts on (creation, newest first). The
         # display column keeps the human timestamp; sorting the TEXT would
@@ -74,6 +77,7 @@ def _creating_to_row(name: str, stage: str = "") -> dict[str, Any]:
         "id": name,
         "name": name,
         "status": "creating",
+        "status_label": "Creating",
         "stage": stage,
         "created": "—",
         # A task being generated is the newest one there is.

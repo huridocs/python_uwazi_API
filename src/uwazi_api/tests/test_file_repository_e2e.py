@@ -34,14 +34,31 @@ class TestFileRepositoryE2E:
 
     @classmethod
     def setup_class(cls):
-        """Set up the client and create test entity for all tests."""
+        """Build the client; the entity/template fixture is created lazily.
+
+        ``test_10`` only calls ``delete_file`` with a nonexistent id, so it must
+        not pay for creating a template, uploading an entity and waiting for
+        indexing. Tests that need the shared entity call :meth:`_ensure_entity`
+        themselves.
+        """
         require_local_e2e_target(UWAZI_URL)
         cls.client = UwaziClient(user=UWAZI_USER, password=UWAZI_PASSWORD, url=UWAZI_URL)
         cls.entity_repo = cls.client.entities
         cls.file_repo = cls.client._file_repo
         cls.file_service = cls.client.files
         cls.template_repo = cls.client.templates
+        cls.test_shared_id = None
+        cls.test_template_id = None
+        cls.uploaded_document_id = None
+        cls.uploaded_attachment_id = None
+        cls.uploaded_image_data = None
+        cls._entity_ready = False
 
+    @classmethod
+    def _ensure_entity(cls):
+        """Create the shared template + entity once, on first use."""
+        if cls._entity_ready:
+            return
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         cls.test_template_name = f"e2e_test_file_template_{timestamp}"
 
@@ -70,13 +87,11 @@ class TestFileRepositoryE2E:
         cls.test_shared_id = cls.entity_repo.upload(cls.test_entity, "en")
         assert cls.test_shared_id is not None
         time.sleep(2)
-
-        cls.uploaded_document_id: str | None = None
-        cls.uploaded_attachment_id: str | None = None
-        cls.uploaded_image_data: dict | None = None
+        cls._entity_ready = True
 
     def test_01_upload_file_as_attachment(self):
         """Test upload_file() method to upload a PDF as attachment."""
+        self._ensure_entity()
         result = self.file_repo.upload_file(
             str(TEST_DOCUMENT_PATH),
             self.test_shared_id,
@@ -92,6 +107,7 @@ class TestFileRepositoryE2E:
 
     def test_02_get_attachment_by_file_name(self):
         """Test get_document_by_file_name() method for attachments."""
+        self._ensure_entity()
         assert self.uploaded_attachment_id is not None
         entity = self.entity_repo.get_one(self.test_shared_id, "en")
         attachment = next((a for a in entity.attachments if a.id == self.uploaded_attachment_id), None)
@@ -109,6 +125,7 @@ class TestFileRepositoryE2E:
 
     def test_04_upload_file_from_bytes_as_attachment(self):
         """Test upload_file_from_bytes() method to upload as attachment."""
+        self._ensure_entity()
         with open(TEST_DOCUMENT_PATH, "rb") as f:
             file_bytes = f.read()
 
@@ -128,6 +145,7 @@ class TestFileRepositoryE2E:
 
     def test_05_upload_document_from_bytes(self):
         """Test upload_document_from_bytes() method to upload as document."""
+        self._ensure_entity()
         with open(TEST_DOCUMENT_PATH, "rb") as f:
             file_bytes = f.read()
 
@@ -150,6 +168,7 @@ class TestFileRepositoryE2E:
 
     def test_06_upload_image(self):
         """Test upload_image() method with PNG image."""
+        self._ensure_entity()
         png_content = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         image_title = f"test_image_{timestamp}.png"
@@ -167,6 +186,7 @@ class TestFileRepositoryE2E:
 
     def test_07_get_document_via_file_service(self):
         """Test get_document() method in FileService."""
+        self._ensure_entity()
         content = self.file_service.get_document(self.test_shared_id, "en")
         assert content is not None
         assert isinstance(content, bytes)
@@ -174,6 +194,7 @@ class TestFileRepositoryE2E:
 
     def test_08_delete_file_document(self):
         """Test delete_file() method to delete a document."""
+        self._ensure_entity()
         entity = self.entity_repo.get_one(self.test_shared_id, "en")
         assert len(entity.documents) > 0
         doc = entity.documents[0]
@@ -190,6 +211,7 @@ class TestFileRepositoryE2E:
 
     def test_09_delete_file_attachment(self):
         """Test delete_file() method to delete an attachment."""
+        self._ensure_entity()
         entity = self.entity_repo.get_one(self.test_shared_id, "en")
         assert len(entity.attachments) > 0
         attachment = entity.attachments[0]
@@ -205,7 +227,7 @@ class TestFileRepositoryE2E:
         assert len(remaining) == 0
 
     def test_10_delete_nonexistent_file(self):
-        """Test delete_file() with nonexistent file_id returns True."""
+        """Test delete_file() with nonexistent file_id returns False."""
         result = self.file_repo.delete_file("nonexistent_file_id_12345")
         assert result is False
 

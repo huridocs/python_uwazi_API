@@ -115,6 +115,14 @@ def test_the_selector_request_names_the_constraints_it_must_respect() -> None:
     assert "{instance_schema}" in SELECTOR_SYSTEM_PROMPT
 
 
+def test_the_selector_prompt_marks_internal_dates_filterable_by_default() -> None:
+    """`creationDate`/`editDate` carry no custom-property filter flag yet are filterable."""
+    assert "`creationDate` (label" in SELECTOR_SYSTEM_PROMPT
+    assert '"Date added"' in SELECTOR_SYSTEM_PROMPT
+    assert '`editDate` (label "Date modified")' in SELECTOR_SYSTEM_PROMPT
+    assert "are [filterable] on" in SELECTOR_SYSTEM_PROMPT
+
+
 # --- sampling with an LLM-authored selector ---------------------------------
 
 

@@ -223,6 +223,13 @@ body { overflow-x: hidden; }
   text-decoration: underline;
 }
 
+.brand-link {
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--uw-radius-sm);
+}
+.brand-link:hover .brand-name { color: var(--uw-emphasis); }
+.brand-link:focus-visible { outline: 2px solid var(--uw-emphasis); outline-offset: 3px; }
 .brand-mark {
   width: 28px;
   height: 28px;

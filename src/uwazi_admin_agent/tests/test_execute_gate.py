@@ -4,7 +4,7 @@ Covers the consecutive-execute fix: the gate refuses a run in an
 APPLIED-but-not-reverted state with a live touch set (``EXECUTED`` — the
 operator's live report of the data-loss hole; ``VERIFIED`` — the same class,
 an executed run whose verification passed), and also refuses ``FAILED`` /
-``GENERATION_FAILED``. Everything else is allowed — ``REVERTED`` is the
+``GENERATION_FAILED`` / ``NOT_PLANNED``. Everything else is allowed — ``REVERTED`` is the
 confirmed working cycle (dedupe -> revert -> dedupe again) and signals
 ``needs_reset`` so re-execution starts clean; ``PLANNED``/``SNAPSHOTTED`` are
 pre-execution (a touch set there is stale/defensive and gets reset);
@@ -44,6 +44,13 @@ def test_generation_failed_refused() -> None:
     assert decision.action == "refuse"
     assert decision.reason is not None
     assert "generation" in decision.reason
+
+
+def test_not_planned_refused_until_it_is_planned() -> None:
+    decision = decide_execute_gate(RunStatus.NOT_PLANNED, has_touch_set=False)
+    assert decision.action == "refuse"
+    assert decision.reason is not None
+    assert "not planned" in decision.reason
 
 
 def test_gate_refuses_executed_with_touch_set() -> None:

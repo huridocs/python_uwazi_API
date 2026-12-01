@@ -108,6 +108,7 @@ _STATUS_LABELS.update({"match": "match", "mismatch": "mismatch"})
 _RUN_STATUS_BADGE_COLORS: dict[str, str] = {
     "creating": "blue-grey",
     "regenerating": "cyan",
+    "not_planned": "blue-grey",
     "running": "blue",
     "reverting": "purple",
     "planned": "grey",

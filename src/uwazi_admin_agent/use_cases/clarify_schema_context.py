@@ -15,6 +15,12 @@ are deliberately NOT fetched (they can be hundreds of labels per thesaurus;
 the generation agent resolves exact labels itself with
 ``get_thesauris_by_names``).
 
+It also renders Uwazi's INTERNAL date properties (``creationDate`` / Date
+added and ``editDate`` / Date modified). They are not custom template
+properties, so a template's own ``[filterable]`` marker cannot describe them,
+yet Uwazi makes them filterable by default. The clarification and selector
+agents must see that, or they treat "modified since …" as impossible.
+
 It also renders the instance's CONFIGURED LANGUAGES (keys, labels, default
 flag). Without them the clarification agent cannot know which language keys
 are valid and asks questions such as "which languages should the translation
@@ -48,6 +54,16 @@ from uwazi_admin_agent.use_cases.instance_languages import (
 from uwazi_agent.domain.agent_template import AgentTemplate
 from uwazi_api.domain.language import Language
 
+# Uwazi's internal date properties: every template carries them in
+# ``commonProperties`` (never in the template's own property list), and the
+# template has no "Use as filter" setting for them because filtering is built
+# in. The clarification + selector agents need this stated explicitly, or they
+# treat "Date added"/"Date modified" as non-filterable.
+INTERNAL_FILTERABLE_DATE_PROPERTIES: tuple[tuple[str, str], ...] = (
+    ("creationDate", "Date added"),
+    ("editDate", "Date modified"),
+)
+
 
 def render_template(template: AgentTemplate) -> str:
     """Render one template's property list as one line (pure).
@@ -56,6 +72,11 @@ def render_template(template: AgentTemplate) -> str:
     so the agent can tell at a glance which properties need a language
     decision and which do not — the question it used to ask about a
     multiselect change (there is no language row choice for a shared value).
+
+    The two Uwazi-managed date properties are appended to every non-empty
+    template line with their default ``[filterable]`` marker: they never appear
+    in ``template.properties`` (so they have no ``use_as_filter`` flag), but the
+    question LLMs must not read that absence as "not filterable".
     """
     if not template.properties:
         return f"- {template.name}: (no custom properties)"
@@ -70,7 +91,28 @@ def render_template(template: AgentTemplate) -> str:
         if prop.use_as_filter:
             rendered += " [filterable]"
         parts.append(rendered)
+    for name, label in INTERNAL_FILTERABLE_DATE_PROPERTIES:
+        parts.append(f'{name} (date; internal: "{label}"; all languages) [filterable]')
     return f"- {template.name}: {'; '.join(parts)}"
+
+
+def render_internal_filterable_properties() -> str:
+    """Render the always-filterable internal date properties (pure).
+
+    Its own block, not a template line, because the properties are not
+    template-specific: they exist on EVERY template and the template's own
+    property list (and its ``[filterable]`` markers) cannot express them.
+    """
+    lines = [
+        "INTERNAL DATE PROPERTIES — on EVERY template; Uwazi-managed (never a write target) and ALWAYS filterable "
+        '(they have no "Use as filter" setting because Uwazi enables filtering by default):'
+    ]
+    lines.extend(
+        f'- {name} — label "{label}"; type date; [filterable] with date_from/date_to '
+        '(for example "modified since 2025-01-01").'
+        for name, label in INTERNAL_FILTERABLE_DATE_PROPERTIES
+    )
+    return "\n".join(lines)
 
 
 def render_schema(
@@ -92,6 +134,8 @@ def render_schema(
             "INSTANCE TEMPLATES (real property names — never ask which property exists; use these):",
             *template_lines,
             "",
+            render_internal_filterable_properties(),
+            "",
             language_scope_rule(),
             "",
             "THESAURI NAMES (controlled vocabularies for select/multiselect values):",
@@ -112,7 +156,13 @@ async def fetch_schema_context(deps: AdminAgentDeps | None) -> str:
     reads work but this pass's fetch hits a transient problem.
     """
     if deps is None:
-        return "(instance schema unavailable: no template/thesaurus API wired — ask about anything the schema would answer)"
+        return "\n\n".join(
+            [
+                "(instance schema unavailable: no template/thesaurus API wired — ask about anything the schema "
+                "would answer)",
+                render_internal_filterable_properties(),
+            ]
+        )
     try:
         templates, thesauri, languages = await asyncio.gather(
             deps.template_api.get_templates(),
@@ -122,8 +172,11 @@ async def fetch_schema_context(deps: AdminAgentDeps | None) -> str:
         thesaurus_names = [t.name for t in thesauri]
     except Exception as exc:  # noqa: BLE001 — degrade, never block clarification
         logger.warning("clarification schema fetch degraded: {}", exc)
-        return (
-            f"(instance schema unavailable: fetch failed ({type(exc).__name__}) — "
-            "ask about anything the schema would answer)"
+        return "\n\n".join(
+            [
+                f"(instance schema unavailable: fetch failed ({type(exc).__name__}) — "
+                "ask about anything the schema would answer)",
+                render_internal_filterable_properties(),
+            ]
         )
     return render_schema(list(templates), thesaurus_names, languages)

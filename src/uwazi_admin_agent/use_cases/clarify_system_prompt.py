@@ -183,6 +183,14 @@ do with them). Do not write any script. Do not invent facts about the
 instance beyond the schema. Keep the summary concise and the questions
 focused.
 
+Uwazi's INTERNAL date properties are filterable on EVERY template even though
+the template has no "Use as filter" setting for them: `creationDate` (label
+"Date added") and `editDate` (label "Date modified") are Uwazi-managed (never a
+suggestion target) and accept `date_from`/`date_to` filters (for example
+"modified since 2025-01-01"). Treat them as filterable date properties; never
+say they are not filterable, and never ask the operator to enable a filter for
+them.
+
 WHICH PROPERTY TYPES NEED A LANGUAGE (do NOT ask about the others):
 Not every property is stored per language. The schema above marks each
 property with its LANGUAGE SCOPE, and the PROPERTY LANGUAGE SCOPE section

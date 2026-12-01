@@ -76,6 +76,11 @@ DEFAULT_PROPERTY = "notes"
 SECOND_PROPERTY = "summary"
 SELECT_PROPERTY = "keywords"
 
+# The E2E workspace creates a handful of entities, so a small literal bound lets
+# the deterministic scripts use ``query_entities_full`` without tripping the
+# materialisation gate (which refuses a missing/dynamic/huge limit).
+E2E_QUERY_LIMIT = 500
+
 
 def _paths() -> Any:
     """The on-disk paths of the instance the E2E suite exercises."""
@@ -186,7 +191,7 @@ def update_template_script(
     """
     return (
         f"rows = query_entities_full(mode='by_template', template_name={_as_repr(template_name)}, "
-        f"language={_as_repr(language)})\n"
+        f"language={_as_repr(language)}, limit={E2E_QUERY_LIMIT})\n"
         f"targets = [\n"
         f"    row['shared_id']\n"
         f"    for row in rows\n"
@@ -248,7 +253,7 @@ def delete_template_script(template_name: str, title_prefix: str, language: str)
     """
     return (
         f"rows = query_entities_full(mode='by_template', template_name={_as_repr(template_name)}, "
-        f"language={_as_repr(language)})\n"
+        f"language={_as_repr(language)}, limit={E2E_QUERY_LIMIT})\n"
         f"targets = [\n"
         f"    row['shared_id']\n"
         f"    for row in rows\n"
@@ -277,7 +282,7 @@ def merge_entities_script(
     """
     return (
         f"rows = query_entities_full(mode='by_template', template_name={_as_repr(template_name)}, "
-        f"language={_as_repr(language)})\n"
+        f"language={_as_repr(language)}, limit={E2E_QUERY_LIMIT})\n"
         f"by_title = {{str(row.get('title', '')): row['shared_id'] for row in rows}}\n"
         f"target = by_title[{_as_repr(target_title)}]\n"
         f"source = by_title[{_as_repr(source_title)}]\n"

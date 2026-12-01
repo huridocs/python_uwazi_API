@@ -5,7 +5,7 @@ Pure pydantic round-trip: no I/O, no mocks, no Uwazi instance.
 
 from datetime import datetime, timezone
 
-from uwazi_admin_agent.domain.manifest import MigrationManifest
+from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus, can_plan_run
 
 
 def _manifest(**overrides: object) -> MigrationManifest:
@@ -51,3 +51,10 @@ def test_error_fields_clear_to_none_and_round_trip() -> None:
     restored = MigrationManifest.model_validate_json(manifest.model_dump_json())
     assert restored.error is None
     assert restored.error_step is None
+
+
+def test_only_a_not_planned_run_may_be_planned_in_place() -> None:
+    assert can_plan_run(RunStatus.NOT_PLANNED)
+    for status in RunStatus:
+        if status is not RunStatus.NOT_PLANNED:
+            assert not can_plan_run(status), status

@@ -18,6 +18,7 @@ from uwazi_admin_agent.domain.prompt_revision import (
     prompt_with_previous_script,
 )
 from uwazi_admin_agent.domain.task_export import EXPORT_COLUMNS, tasks_csv
+from uwazi_admin_agent.drivers.web.app.state import _status_label
 from uwazi_admin_agent.drivers.web.operation_gate import (
     RunClaim,
     release_run,
@@ -181,3 +182,12 @@ def test_wizard_schema_keeps_title_even_without_common_properties() -> None:
     names = [prop.name for prop in schema.templates[0].properties]
     assert names[0] == "title"
     assert "judge" in names
+
+
+# --- run status labels --------------------------------------------------------
+
+
+def test_not_planned_status_reads_as_two_plain_words() -> None:
+    assert _status_label("not_planned") == "Not planned"
+    assert _status_label("generation_failed") == "Generation failed"
+    assert _status_label("creating") == "Creating"

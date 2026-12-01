@@ -35,6 +35,7 @@ from .generation import (
     regenerate_from_chat,
     run_auto_scan,
 )
+from .imports import create_not_planned_tasks
 from .models import (
     BulkRevertOutcome,
     EntityBackupInfo,
@@ -154,6 +155,7 @@ __all__ = [
     "clarify_prompt",
     "compact_chat",
     "create_and_generate",
+    "create_not_planned_tasks",
     "run_auto_scan",
     "generate_predictions",
     "regenerate_from_chat",

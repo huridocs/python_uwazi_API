@@ -23,7 +23,7 @@ from uwazi_admin_agent.drivers.web.session import (
     session_is_active,
 )
 
-from ..header import instance_badge
+from ..header import brand_home, instance_badge
 from ..theme import FAVICON_SVG, install_theme
 from .broadcast import _refresh_rows_client
 from .login import _logout
@@ -37,11 +37,7 @@ def _build_page() -> None:
     install_theme()
     with ui.header().classes("uw-header items-center justify-between"):
         with ui.row().classes("items-center gap-3 no-wrap"):
-            with ui.element("div").classes("brand-mark"):
-                ui.label("u")
-            with ui.column().classes("gap-0"):
-                ui.label("Uwazi Admin Agent").classes("brand-name")
-                ui.label("Task runs").classes("brand-sub")
+            brand_home(subtitle="Task runs")
             ui.element("div").classes("header-separator")
             ui.label("Tasks").classes("header-tab header-tab-active")
         with ui.row().classes("items-center gap-2 no-wrap"):

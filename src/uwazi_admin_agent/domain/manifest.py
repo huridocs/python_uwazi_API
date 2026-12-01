@@ -12,6 +12,9 @@ from uwazi_admin_agent.domain.snapshot import EntityIdentity
 class RunStatus(str, Enum):
     """Lifecycle of a migration run (§5.2)."""
 
+    # Imported or saved prompt-only task: no script and no review table yet.
+    # ``can_plan_run`` allows the generation/planning pass to replace this state.
+    NOT_PLANNED = "not_planned"
     PLANNED = "planned"
     SNAPSHOTTED = "snapshotted"
     EXECUTED = "executed"
@@ -19,6 +22,16 @@ class RunStatus(str, Enum):
     REVERTED = "reverted"
     FAILED = "failed"
     GENERATION_FAILED = "generation_failed"
+
+
+def can_plan_run(status: RunStatus) -> bool:
+    """Whether an existing run may be replaced by a planning pass (pure).
+
+    Only a prompt-only ``NOT_PLANNED`` task can be planned in place: every
+    other status carries a script, a review table, live writes, or a failure
+    that the operator must handle explicitly (retry deletes first).
+    """
+    return status is RunStatus.NOT_PLANNED
 
 
 class RewiredRelationship(BaseModel):
@@ -99,7 +112,7 @@ class MigrationManifest(BaseModel):
             "operator skipped validation."
         ),
     )
-    script: str = Field(description="The generated Python script that was executed.")
+    script: str = Field(description="The generated Python script; empty until a NOT_PLANNED task is planned.")
     plan_kind: Literal["changes", "query"] | None = Field(
         default=None,
         description=(

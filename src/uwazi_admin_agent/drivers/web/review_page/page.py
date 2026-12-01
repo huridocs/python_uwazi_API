@@ -7,7 +7,8 @@ from typing import Any
 
 from nicegui import background_tasks, context, ui
 
-from uwazi_admin_agent.drivers.web.header import instance_badge
+from uwazi_admin_agent.domain.manifest import RunStatus
+from uwazi_admin_agent.drivers.web.header import brand_home, instance_badge
 from uwazi_admin_agent.drivers.web.instances import page_link
 from uwazi_admin_agent.drivers.web.operation_gate import (
     set_progress,
@@ -280,6 +281,18 @@ def _build_page(run_id: str) -> None:
             ui.button("Back to tasks", on_click=lambda: ui.navigate.to(page_link("/app"))).props("flat")
         return
 
+    if detail.status is RunStatus.NOT_PLANNED:
+        with ui.column().classes("w-full items-center justify-center min-h-screen gap-2"):
+            ui.label("This task is not planned yet").classes("text-h6")
+            ui.label(
+                f"{run_id!r} has no script or review table yet. Go back to Tasks and choose “Plan task” "
+                "to generate them; it does not change Uwazi."
+            ).classes("text-body2 text-grey-7")
+            ui.button("Back to tasks", on_click=lambda: ui.navigate.to(page_link("/app"))).props(
+                "unelevated no-caps color=primary"
+            )
+        return
+
     state: dict[str, Any] = {
         "run_id": run_id,
         # The instance this page is bound to, captured once: background tasks
@@ -379,9 +392,7 @@ def _top_bar(state: dict[str, Any], run_id: str, detail: Any, instance: str) -> 
     """The white top bar: service wordmark and breadcrumb, then settings."""
     with ui.row().classes("items-center gap-6 no-wrap"):
         with ui.row().classes("items-center gap-2 no-wrap"):
-            with ui.element("div").classes("brand-mark"):
-                ui.label("u")
-            ui.label("Uwazi Admin Agent").classes("brand-name")
+            brand_home(gap="gap-2")
         with ui.row().classes("items-center gap-1 no-wrap"):
             ui.link("Tasks", page_link("/app")).classes("breadcrumb-link")
             ui.icon("chevron_right").classes("breadcrumb-chevron")

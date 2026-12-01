@@ -66,6 +66,26 @@ def test_render_schema_states_the_property_language_scope_rule() -> None:
     assert "NEVER ask which language row" in block
 
 
+def test_render_template_marks_internal_dates_filterable_by_default() -> None:
+    """The internal dates never carry a custom ``use_as_filter`` flag."""
+    line = render_template(_template("A", _prop("x")))
+    assert 'creationDate (date; internal: "Date added"; all languages) [filterable]' in line
+    assert 'editDate (date; internal: "Date modified"; all languages) [filterable]' in line
+
+
+def test_render_schema_marks_internal_dates_filterable_by_default() -> None:
+    """Date added/modified are internal: no "Use as filter" flag, yet filterable.
+
+    The clarification and selector agents read this block; without the explicit
+    note they treated the internal dates as non-filterable.
+    """
+    block = render_schema([_template("A", _prop("x"))], [])
+    assert "INTERNAL DATE PROPERTIES" in block
+    assert 'no "Use as filter" setting' in block
+    assert 'creationDate — label "Date added"; type date; [filterable]' in block
+    assert 'editDate — label "Date modified"; type date; [filterable]' in block
+
+
 def test_render_schema_lists_configured_languages() -> None:
     block = render_schema(
         [],

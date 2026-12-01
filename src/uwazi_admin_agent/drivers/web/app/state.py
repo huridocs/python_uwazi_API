@@ -20,6 +20,7 @@ from uwazi_admin_agent.drivers.web.session import client_is_active, session_is_a
 _STATUS_COLORS: dict[str, str] = {
     "creating": "blue-grey",
     "regenerating": "cyan",
+    "not_planned": "blue-grey",
     "planned": "grey",
     "snapshotted": "orange",
     "running": "blue",
@@ -30,6 +31,12 @@ _STATUS_COLORS: dict[str, str] = {
     "failed": "red",
     "generation_failed": "deep-orange",
 }
+
+
+def _status_label(status: str) -> str:
+    """Operator-facing label for a run/in-flight status (pure)."""
+    return (status or "").replace("_", " ").strip().capitalize()
+
 
 _ABORT: object = object()
 

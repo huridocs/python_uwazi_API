@@ -6,7 +6,9 @@ those prompts. Counters and status are intentionally ignored: they describe a
 past execution, not the task. The operator's prompts are the portable part.
 
 Pure: no I/O, no NiceGUI. The web driver reads the uploaded bytes, calls
-:func:`parse_tasks_csv`, then hands each prompt to the normal generation path.
+:func:`parse_tasks_csv`, then persists each task as ``NOT_PLANNED`` through
+:func:`imported_manifest`; the AI generation/planning pass runs only when the
+operator explicitly asks for it.
 """
 
 from __future__ import annotations
@@ -15,7 +17,9 @@ import csv
 import io
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
+from .manifest import MigrationManifest, RunStatus
 from .run_name import free_copy_name, validate_run_name
 
 # The two columns an import cannot work without. Everything else in the export
@@ -30,6 +34,31 @@ class ImportedTask:
     run_id: str
     prompt: str
     validated_prompt: str | None = None
+
+
+def imported_manifest(
+    name: str,
+    task: ImportedTask,
+    *,
+    created_at: datetime | None = None,
+    snapshot_dir: str | None = None,
+) -> MigrationManifest:
+    """Build the prompt-only manifest for one imported task (pure).
+
+    ``script`` is empty and the status is ``NOT_PLANNED``: importing must not
+    spend AI. Planning later replaces this manifest through the normal
+    generation path.
+    """
+    name = validate_run_name(name)
+    return MigrationManifest(
+        run_id=name,
+        created_at=created_at or datetime.now(timezone.utc),
+        prompt=task.prompt,
+        validated_prompt=task.validated_prompt,
+        script="",
+        status=RunStatus.NOT_PLANNED,
+        snapshot_dir=snapshot_dir,
+    )
 
 
 @dataclass(frozen=True)
@@ -120,4 +149,11 @@ def _cell(value: object) -> str:
     return str(value).strip() if value is not None else ""
 
 
-__all__ = ["REQUIRED_COLUMNS", "ImportedTask", "TaskImport", "assign_names", "parse_tasks_csv"]
+__all__ = [
+    "REQUIRED_COLUMNS",
+    "ImportedTask",
+    "TaskImport",
+    "assign_names",
+    "imported_manifest",
+    "parse_tasks_csv",
+]

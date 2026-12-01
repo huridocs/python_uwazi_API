@@ -8,6 +8,7 @@ from typing import Any
 from loguru import logger
 from nicegui import app, context, ui
 
+from uwazi_admin_agent.domain.manifest import RunStatus
 from uwazi_admin_agent.domain.task_import import assign_names, parse_tasks_csv
 from uwazi_admin_agent.drivers.web import operation_gate
 
@@ -17,6 +18,7 @@ from uwazi_admin_agent.drivers.web import review_page as _review_page_module  # 
 from uwazi_admin_agent.drivers.web import task_page as _task_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web.instances import page_link
 from uwazi_admin_agent.drivers.web.run_service import (
+    create_not_planned_tasks,
     current_pass,
     delete_run,
     export_tasks_csv,
@@ -31,6 +33,7 @@ from uwazi_admin_agent.drivers.web.session import (
 from uwazi_admin_agent.drivers.web.task_dialogs import modal_header
 
 from .broadcast import (
+    _broadcast_rows,
     _run_rows,
     _sync_bulk_delete_button,
 )
@@ -115,7 +118,7 @@ def _build_runs_table() -> ui.table:
                 <q-badge :color="({_STATUS_COLOR_JS})[props.row.status] || 'grey'"
                          class="status-pill q-px-sm q-py-2xs items-center">
                     <q-spinner v-if="{_IN_FLIGHT_JS}" size="12px" color="white" class="q-mr-xs" />
-                    <span class="text-capitalize">{{{{ props.row.status }}}}</span>
+                    <span>{{{{ props.row.status_label || props.row.status }}}}</span>
                 </q-badge>
                 <div v-if="props.row.stage" class="text-caption text-grey-7 q-mt-xs"
                      style="max-width: 260px; white-space: normal;">{{{{ props.row.stage }}}}</div>
@@ -134,7 +137,9 @@ def _build_runs_table() -> ui.table:
         "body-cell-actions",
         f"""
         <q-td :props="props" class="text-no-wrap">
-            <q-btn dense flat icon="fact_check" color="grey-8" title="Review &amp; apply"
+            <q-btn v-if="props.row.status === 'not_planned'" dense flat icon="play_arrow" color="primary"
+                   title="Plan task (AI)" :disable="props.row.busy" @click="$parent.$emit('plan', props.row)" />
+            <q-btn v-else dense flat icon="fact_check" color="grey-8" title="Review &amp; apply"
                    :disable="props.row.status === 'creating'"
                    @click="$parent.$emit('review', props.row)" />
             <q-btn dense flat icon="more_vert" color="grey-8"
@@ -155,6 +160,7 @@ def _build_runs_table() -> ui.table:
 
     table.on_select(_on_select)
     table.on("review", _on_review)
+    table.on("plan", _on_plan)
     table.on("rowmenu", _on_rowmenu)
     table.on("errors", _on_errors)
     table.on("delete", _on_delete)
@@ -168,8 +174,8 @@ def _build_row_menu() -> None:
     table; the selected run's id travels through ``app.storage.client``. The
     menu is shown by replaying the row click on an off-screen anchor with the
     recorded coordinates, so Quasar positions it at the cursor
-    (``touch-position``). The conditional items (Retry / Error details) are
-    toggled per selection in ``_on_rowmenu``.
+    (``touch-position``). The conditional items (Plan / Retry / Error details)
+    are toggled per selection in ``_on_rowmenu``.
     """
     with ui.button(icon="more_vert").props("flat dense").classes("fixed top-[-100px] left-[-100px]") as anchor:
         # Raw ``q-menu`` element: ``ui.menu`` refuses the ``touch-position`` prop,
@@ -178,16 +184,20 @@ def _build_row_menu() -> None:
         # close callback would do (the raw element isn't a ``ui.menu``).
         menu = ui.element("q-menu").props("touch-position auto-close")
         with menu:
-            ui.menu_item("Review", lambda: _row_menu_action(_rowmenu_review))
+            review_item = ui.menu_item("Review", lambda: _row_menu_action(_rowmenu_review))
+            plan_item = ui.menu_item("Plan task (AI)", lambda: _row_menu_action(_rowmenu_plan))
             retry_item = ui.menu_item("Retry generation", lambda: _row_menu_action(_rowmenu_retry))
             errors_item = ui.menu_item("Error details", lambda: _row_menu_action(_error_dialog))
             ui.separator()
             ui.menu_item("Rename", lambda: _row_menu_action(_rename_dialog))
             ui.menu_item("Delete", lambda: _row_menu_action(_delete_dialog)).classes("text-negative")
+    plan_item.set_visibility(False)
     retry_item.set_visibility(False)
     errors_item.set_visibility(False)
     context.client._row_menu = menu  # noqa: SLF001 — per-client handle
     context.client._row_menu_anchor = anchor  # noqa: SLF001
+    context.client._row_menu_review = review_item  # noqa: SLF001
+    context.client._row_menu_plan = plan_item  # noqa: SLF001
     context.client._row_menu_retry = retry_item  # noqa: SLF001
     context.client._row_menu_errors = errors_item  # noqa: SLF001
 
@@ -202,6 +212,11 @@ def _row_menu_action(action: Any) -> None:
 def _rowmenu_review(run_id: str) -> None:
     """Jump to the run's review page, keeping the instance in the URL."""
     ui.navigate.to(page_link(f"/review/{run_id}"))
+
+
+def _rowmenu_plan(run_id: str) -> None:
+    """Open the plan confirmation for a prompt-only imported task."""
+    _plan_task_dialog(run_id)
 
 
 def _rowmenu_retry(run_id: str) -> None:
@@ -298,14 +313,14 @@ def _selection_toolbar() -> None:
             .classes("uw-btn-danger")
         )
         # Export/Import are the portable side of a task: the prompts. Export is a
-        # READ (no selection, never blocked); import recreates tasks and is
-        # confirmed because each one is generated again.
+        # READ (no selection, never blocked); import writes prompt-only
+        # ``not_planned`` tasks and never spends AI.
         ui.button("Export CSV", icon="download", on_click=_export_tasks_csv).props("flat no-caps").classes(
             "uw-btn-ghost"
         ).tooltip("Download every task with its prompt and validated prompt as a CSV")
         ui.button("Import CSV", icon="upload", on_click=_import_tasks_csv).props("flat no-caps").classes(
             "uw-btn-ghost"
-        ).tooltip("Recreate tasks from a CSV exported by this page (prompts only)")
+        ).tooltip("Import tasks as “Not planned” from a CSV exported by this page (prompts only, no AI)")
         context.client._delete_selected_button = delete_button  # noqa: SLF001 — per-client enable state
 
 
@@ -333,8 +348,8 @@ def _import_tasks_csv() -> None:
     """Open the upload dialog for a CSV previously produced by Export CSV.
 
     Import is the inverse of the export: the prompts travel, the counters do
-    not. Recreating a task means running the normal generation path (the AI
-    writes the script), so nothing is imported until the operator confirms.
+    not. Tasks land as ``NOT_PLANNED`` — no AI and no Uwazi access — and the
+    operator plans each one later from the table.
     """
     instance = page_instance_url()
     if _session_ended(instance):
@@ -344,8 +359,9 @@ def _import_tasks_csv() -> None:
             dialog.props("persistent")
             modal_header(dialog, "Import tasks from CSV")
             ui.label(
-                "Tasks are recreated from the prompts in the file and generated again (the AI writes each "
-                "script). Status, counters and dates are ignored: the prompts are what is portable."
+                "Tasks are imported as “Not planned”. No AI runs and nothing is written to Uwazi during import. "
+                "Use “Plan task” on a row when you are ready to generate its script and review table. "
+                "Status, counters and dates are ignored: the prompts are what is portable."
             ).classes("text-body2 text-grey-7")
             ui.upload(
                 on_upload=lambda event: _handle_tasks_upload(event, dialog, instance),
@@ -357,8 +373,13 @@ def _import_tasks_csv() -> None:
     dialog.open()
 
 
-def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
-    """Parse the uploaded CSV, then ask for one confirmation before generating.
+async def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
+    """Parse the uploaded CSV, then ask for one confirmation before importing.
+
+    NiceGUI 3 hands ``on_upload`` an :class:`UploadEventArguments` whose payload
+    is ``event.file`` (a :class:`FileUpload` with an ASYNC ``read``); older
+    versions exposed a spooled file as ``event.content``. Read both shapes, and
+    keep the handler ``async`` so the awaited read runs without blocking the UI.
 
     The parse is pure (``domain.task_import``): bad rows are reported and
     skipped instead of aborting the file. Name collisions with existing or
@@ -366,7 +387,11 @@ def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
     the dialog shows the names that will actually be created.
     """
     try:
-        raw = event.content.read()
+        upload = getattr(event, "file", None)
+        if upload is not None:
+            raw = await upload.read()
+        else:  # NiceGUI < 3: the upload payload was a spooled file on .content
+            raw = event.content.read()
     except Exception as exc:  # noqa: BLE001 — surface an unreadable upload
         ui.notify(f"Could not read the file: {exc}", type="negative")
         return
@@ -384,36 +409,107 @@ def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
     planned = assign_names(parsed.tasks, taken)
     dialog.close()
     message = (
-        f"Import {len(planned)} task(s)? Each is generated again from its prompt, which uses the AI. "
-        f"Names: {', '.join(name for name, _task in planned)}."
+        f"Import {len(planned)} task(s) as “Not planned”? No AI runs during import; you can plan each one "
+        f"when ready. Names: {', '.join(name for name, _task in planned)}."
     )
     if parsed.skipped:
         message += " Skipped rows: " + "; ".join(parsed.skipped) + "."
     _confirm_dialog(
         "Import tasks",
         message,
-        lambda: _start_imported_tasks(planned, instance),
-        success_msg=f"Importing {len(planned)} task(s)",
+        lambda: _import_tasks(planned, instance),
+        success_msg=f"Imported {len(planned)} task(s) as Not planned",
         instance=instance,
     )
 
 
-def _start_imported_tasks(planned: tuple[tuple[str, Any], ...], instance: str) -> Any:
-    """Launch one generation per imported task (each takes its own claim)."""
+def _import_tasks(planned: tuple[tuple[str, Any], ...], instance: str) -> Any:
+    """Persist the parsed tasks as prompt-only ``not_planned`` runs."""
+    if _session_ended(instance):
+        return _ABORT
+    try:
+        create_not_planned_tasks(instance, planned)
+    except Exception as exc:  # noqa: BLE001 — surface the failure, keep the table consistent
+        logger.exception("task import failed")
+        ui.notify(f"Import failed: {exc}", type="negative", multi_line=True)
+        _broadcast_rows(instance)
+        return _ABORT
+    return None
+
+
+def _on_plan(e: Any) -> None:
+    """Open the plan confirmation for the row's task."""
+    run_id = e.args["name"] if isinstance(e.args, dict) else e.args
+    _plan_task_dialog(run_id)
+
+
+def _plan_task_dialog(run_id: str) -> None:
+    """Show the saved prompt, then let the operator plan the task explicitly.
+
+    Planning is the normal AI generation pass (script + automatic planning
+    scan) — this dialog is the only trigger for an imported task. It does not
+    write to Uwazi.
+    """
+    instance = page_instance_url()
+    if _session_ended(instance):
+        return
+    try:
+        detail = get_run(instance, run_id)
+    except Exception as exc:  # noqa: BLE001
+        ui.notify(f"Failed to load task: {exc}", type="negative", multi_line=True)
+        return
+    if detail.status is not RunStatus.NOT_PLANNED:
+        ui.notify("This task is already planned", type="info")
+        return
+    with context.client.layout:
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl uw-dialog"):
+            dialog.props("persistent")
+            modal_header(dialog, f"Plan task — {run_id}")
+            ui.label("This uses the AI to write the script and build the review table. It does not change Uwazi.").classes(
+                "text-body2 text-grey-7"
+            )
+            ui.textarea(value=detail.prompt).props("readonly outlined").classes("w-full").style(
+                "min-height: 140px; max-height: 280px"
+            )
+            with ui.row().classes("uw-dialog-footer"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
+                ui.button(
+                    "Plan task",
+                    icon="play_arrow",
+                    on_click=lambda: _plan_task_confirmed(dialog, detail),
+                ).props("unelevated no-caps color=primary")
+    dialog.open()
+
+
+def _plan_task_confirmed(dialog: Any, detail: Any) -> None:
+    """Close the dialog and start planning the task with its stored prompt."""
+    dialog.close()
+    _start_task_planning(detail)
+
+
+def _start_task_planning(detail: Any) -> None:
+    """Launch the generation/planning pass for an imported ``NOT_PLANNED`` task."""
+    instance = page_instance_url()
+    if _session_ended(instance):
+        return
     credentials = credentials_for_instance(instance)
     if credentials is None:
         ui.notify("Not logged in to Uwazi — log in again", type="negative")
-        return _ABORT
-    for name, task in planned:
-        _start_generation(
-            name,
-            task.prompt,
-            credentials.user,
-            credentials.password,
-            instance=instance,
-            validated_prompt=task.validated_prompt,
-        )
-    return None
+        return
+    try:
+        validation_config = run_validation_config(instance, detail.run_id)
+    except Exception:  # noqa: BLE001 — an unreadable optional recipe must not block planning
+        validation_config = None
+    _start_generation(
+        detail.run_id,
+        detail.prompt,
+        credentials.user,
+        credentials.password,
+        instance=instance,
+        validated_prompt=detail.validated_prompt,
+        budget=detail.llm_budget,
+        validation_config=validation_config,
+    )
 
 
 def _bulk_delete_selected() -> None:
@@ -497,11 +593,15 @@ def _on_review(e: Any) -> None:
     run_id = e.args["name"] if isinstance(e.args, dict) else e.args
     instance = page_instance_url()
     try:
-        get_run(instance, run_id)
+        detail = get_run(instance, run_id)
     except Exception:  # noqa: BLE001 — no manifest yet is the normal case here
         claim = operation_gate.run_claim(instance, run_id)
         if claim is not None and claim.kind == "creating":
             ui.notify("This task is still being created — the review table opens when generation finishes", type="warning")
+            return
+    else:
+        if detail.status is RunStatus.NOT_PLANNED:
+            ui.notify("This task is not planned yet — use “Plan task” first", type="warning")
             return
     ui.navigate.to(page_link(f"/review/{run_id}"))
 
@@ -515,23 +615,28 @@ def _on_rowmenu(e: Any) -> None:
     """Open the page-level row menu for the clicked run at the click position.
 
     ``e.args`` is ``[row, click_event]``; only ``clientX``/``clientY`` survive
-    event serialization. Conditional items (Retry / Error details) are toggled
-    per the run's state, then the row's click is replayed on the off-screen
-    anchor so Quasar positions the menu at the cursor (``touch-position``).
+    event serialization. Conditional items (Plan / Retry / Error details) are
+    toggled per the run's state, then the row's click is replayed on the
+    off-screen anchor so Quasar positions the menu at the cursor
+    (``touch-position``).
     """
     args = e.args if isinstance(e.args, list) else [e.args]
     row = args[0] if args else {}
     run_id = row["name"] if isinstance(row, dict) else row
     click = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
     app.storage.client["rowmenu_run"] = run_id
+    show_plan = False
     show_retry = False
     show_errors = False
     try:
         detail = get_run(page_instance_url(), run_id)
-        show_retry = detail.status.value == "generation_failed"
+        show_plan = detail.status is RunStatus.NOT_PLANNED
+        show_retry = detail.status is RunStatus.GENERATION_FAILED
         show_errors = bool(detail.error)
     except Exception:  # noqa: BLE001 — a missing run just hides the conditional items
         pass
+    context.client._row_menu_review.set_visibility(not show_plan)  # noqa: SLF001
+    context.client._row_menu_plan.set_visibility(show_plan)  # noqa: SLF001
     context.client._row_menu_retry.set_visibility(show_retry)  # noqa: SLF001
     context.client._row_menu_errors.set_visibility(show_errors)  # noqa: SLF001
 

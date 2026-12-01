@@ -4,10 +4,14 @@ Per ``AGENTS.md``: literal inputs, plain assertions, no mocks, no network, no
 NiceGUI rendering.
 """
 
+from datetime import datetime, timezone
+
+from uwazi_admin_agent.domain.manifest import RunStatus
 from uwazi_admin_agent.domain.task_export import tasks_csv
 from uwazi_admin_agent.domain.task_import import (
     ImportedTask,
     assign_names,
+    imported_manifest,
     parse_tasks_csv,
 )
 
@@ -82,3 +86,19 @@ def test_assign_names_keeps_free_names_and_renames_collisions() -> None:
 
     assert [name for name, _task in planned] == ["fresh", "taken copy", "taken copy copy"]
     assert [task.run_id for _name, task in planned] == ["fresh", "taken", "taken copy"]
+
+
+def test_imported_manifest_is_prompt_only_and_not_planned() -> None:
+    created = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
+    task = ImportedTask("classify", "do the thing", "do the thing, clarified")
+
+    manifest = imported_manifest("classify-copy", task, created_at=created, snapshot_dir="/runs/classify-copy")
+
+    assert manifest.run_id == "classify-copy"
+    assert manifest.status is RunStatus.NOT_PLANNED
+    assert manifest.script == ""
+    assert manifest.prompt == "do the thing"
+    assert manifest.validated_prompt == "do the thing, clarified"
+    assert manifest.created_at == created
+    assert manifest.snapshot_dir == "/runs/classify-copy"
+    assert manifest.error is None and manifest.error_step is None

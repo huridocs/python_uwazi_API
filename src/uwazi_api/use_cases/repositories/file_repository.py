@@ -155,9 +155,16 @@ class FileRepository:
     def delete_file(self, file_id: str) -> bool:
         params = (("_id", file_id),)
         try:
-            response = self.http.request_adapter.delete(
+            # A delete is deterministic: a missing/invalid id answers 404/500,
+            # not a transient maintenance error. The maintenance session retries
+            # 500 for ~10 minutes, which made deleting a nonexistent file look
+            # like a hang. Use its no-retry twin so the caller gets the refusal
+            # immediately.
+            response = self.http.fast_adapter.delete(
                 url=f"{self.http.url}/api/files",
-                cookies={},
+                # The fast session has no login jar of its own; carry the
+                # authenticated session's cookies so the request is not a 401.
+                cookies=self.http.request_adapter.cookies,
                 params=params,
                 headers={"X-Requested-With": "XMLHttpRequest"},
             )
