@@ -44,6 +44,7 @@ from uwazi_admin_agent.use_cases.generation_stages import (
     STAGE_REPAIR,
     STAGE_SAVING,
 )
+from uwazi_admin_agent.use_cases.pass_memory import PassMemoryWatchdog, rss_report
 
 from .drift import refresh_baseline_after_run
 from .models import GenerateError, TableUpdateResult
@@ -72,11 +73,14 @@ async def _repair_failed_plan(
     if on_stage is not None:
         on_stage(STAGE_REPAIR)
     repair_prompt = script_repair_request(prompt, failed_script, error, plan_kind)
+    watchdog = PassMemoryWatchdog().start()
     try:
         return await use_case.execute(repair_prompt, on_stage=on_stage)
     except Exception as exc:  # noqa: BLE001 — a failed repair keeps the original crash
         logger.warning("script repair round failed: {}", exc)
         return None
+    finally:
+        watchdog.stop()
 
 
 def _config_dict(validation_config: Any | None) -> dict[str, Any] | None:
@@ -92,6 +96,44 @@ def _config_dict(validation_config: Any | None) -> dict[str, Any] | None:
 
 
 async def create_and_generate(
+    url: str,
+    name: str,
+    prompt: str,
+    user: str,
+    password: str,
+    validated_prompt: str | None = None,
+    budget: LlmBudget | None = None,
+    on_stage: Callable[[str], None] | None = None,
+    validation_config: Any | None = None,
+) -> None:
+    """Run the WHOLE task creation under one memory watchdog.
+
+    The generation turn, the validation-set build, the planning pass and the
+    scoring pass each allocate; a run reached 14+ GB in a phase that a
+    per-phase wrapper did not cover. This outer watchdog covers ALL of them
+    (the inner ones stay for their own tighter scopes): above the ceiling the
+    worker thread is interrupted and the creation fails cleanly, with the
+    abort recorded, instead of growing until the host OOM killer arrives.
+    """
+    watchdog = PassMemoryWatchdog().start()
+    try:
+        await _create_and_generate(
+            url,
+            name,
+            prompt,
+            user,
+            password,
+            validated_prompt,
+            budget,
+            on_stage=on_stage,
+            validation_config=validation_config,
+        )
+    finally:
+        watchdog.stop()
+        rss_report("task creation finished")
+
+
+async def _create_and_generate(
     url: str,
     name: str,
     prompt: str,
@@ -195,6 +237,11 @@ async def create_and_generate(
     )
 
     final_prompt = validated_prompt or prompt
+    rss_report("LLM generation starting")
+    # The generation turn can allocate too (tool results, long scripts). The
+    # watchdog turns a runaway turn into a clean "Generation failed" instead of
+    # a host OOM; the scan's own guard covers the rest.
+    watchdog = PassMemoryWatchdog().start()
     try:
         script = await use_case.execute(final_prompt, on_stage=on_stage)
         run_path.mkdir(parents=True, exist_ok=True)
@@ -215,6 +262,9 @@ async def create_and_generate(
         )
         runtime.backup_store.save_manifest(name, manifest)
         raise GenerateError(str(exc)) from exc
+    finally:
+        watchdog.stop()
+        rss_report("LLM generation finished")
 
     manifest = MigrationManifest(
         run_id=name,
@@ -237,6 +287,7 @@ async def create_and_generate(
     # script exists.
     if on_stage is not None:
         on_stage(STAGE_PLANNING)
+    rss_report("script committed, planning pass starting")
     try:
         await run_auto_scan(url, name, user, password, budget)
     except PredictionPassError as exc:

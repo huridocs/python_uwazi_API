@@ -270,7 +270,7 @@ def test_hydration_does_not_use_a_fallback_row_of_another_language() -> None:
 def test_prediction_pass_persists_suggestions_with_accuracy(store: SqliteSuggestionStore) -> None:
     """A script's would-be writes become hydrated rows with real match verdicts."""
     script = """
-entities = query_entities_full(mode="by_template", template_name="Case")
+entities = query_entities_full(mode="by_template", template_name="Case", limit=5)
 for d in entities:
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": [{"value": "new"}]}}])
 result = len(entities)
@@ -300,7 +300,7 @@ def test_prediction_pass_keeps_exact_matches_as_read_only_outcomes(store: Sqlite
     value (s3) is a genuine new value and survives as an update.
     """
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": d["metadata"].get("excerpt")}}])
 result = "ok"
 """
@@ -317,7 +317,7 @@ result = "ok"
 
 def test_prediction_pass_records_progress_and_finish(store: SqliteSuggestionStore) -> None:
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"x": 1}}])
 result = "ok"
 """
@@ -343,7 +343,7 @@ def test_pass_row_exists_while_running(store: SqliteSuggestionStore) -> None:
             return await super().get_raw_by_shared_id(shared_id, language)
 
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"x": 1}}])
 result = "ok"
 """
@@ -356,7 +356,7 @@ result = "ok"
 
 def test_subset_pass_only_covers_the_selected_entities(store: SqliteSuggestionStore) -> None:
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": "scoped"}}])
 result = "ok"
 """
@@ -442,7 +442,7 @@ result = out
 
 def test_rerunning_over_a_subset_overwrites_those_rows(store: SqliteSuggestionStore) -> None:
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": "v1"}}])
 result = "ok"
 """
@@ -462,7 +462,7 @@ result = "ok"
 def test_a_second_pass_merges_into_the_same_live_table(store: SqliteSuggestionStore) -> None:
     """There is ONE table per run: a second pass merges into it, never beside it."""
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"x": 1}}])
 result = "ok"
 """
@@ -478,7 +478,7 @@ result = "ok"
 
 def test_rerun_preserves_a_review_decision(store: SqliteSuggestionStore) -> None:
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": "v"}}])
 result = "ok"
 """
@@ -517,7 +517,7 @@ def test_an_info_only_changes_plan_fails_the_pass_and_keeps_the_previous_table(s
     from uwazi_admin_agent.use_cases.generate_predictions_use_case import PredictionPassError
 
     usable = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": "kept"}}])
 result = "ok"
 """
@@ -576,7 +576,7 @@ def test_a_plan_whose_every_update_is_already_applied_shows_matched_rows(store: 
     """
     script = """
 updates = []
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     current = d["metadata"].get("excerpt")
     if not current:
         continue  # nothing extracted for this entity
@@ -603,7 +603,7 @@ result = "recorded %d updates, all already applied" % len(updates)
 def test_prediction_pass_persists_the_recorded_basis_on_the_row(store: SqliteSuggestionStore) -> None:
     """A script that says WHERE its value came from keeps that provenance on the row."""
     script = """
-entities = query_entities_full(mode="by_template", template_name="Case")
+entities = query_entities_full(mode="by_template", template_name="Case", limit=5)
 for d in entities:
     update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": [{"value": "new"}]},
                       "basis": ["_title"]}])
@@ -625,7 +625,7 @@ def test_a_skip_recording_its_basis_persists_the_input_text_as_the_rows_context(
     the operator sees the input without opening (or needing) a document.
     """
     script = """
-for d in query_entities_full(mode="by_template", template_name="Case"):
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
     record_skipped(d["shared_id"], "no_match", title=d["title"],
                    basis=["_title"], detail="no STATE entity matched")
 result = "skipped 3"

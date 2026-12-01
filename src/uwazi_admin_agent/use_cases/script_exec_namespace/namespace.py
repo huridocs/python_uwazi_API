@@ -30,7 +30,7 @@ from uwazi_admin_agent.use_cases.parallel_script_helpers import (
     build_parallel_read_helpers,
     build_parallel_write_helpers,
 )
-from uwazi_admin_agent.use_cases.script_safety import validate_script_source
+from uwazi_admin_agent.use_cases.script_safety import materialisation_problem, validate_script_source
 from uwazi_admin_agent.use_cases.throttle_controller import ThrottleController
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 from uwazi_agent.ports.relationship_api_port import RelationshipApiPort
@@ -47,9 +47,11 @@ from .dry_run import (
     _noop_add_info,
     _noop_record_skipped,
 )
+from .entity_stream import build_for_each_entity_helper
 from .files import (
     _build_get_entity_files_real_helper,
     _build_get_file_bytes_real_helper,
+    _build_get_page_text_real_helper,
     _build_get_segmentation_real_helper,
     _build_get_url_text_real_helper,
     _build_move_files_real_helper,
@@ -180,6 +182,7 @@ def build_real_exec_namespace(
         "get_entity_files": _build_get_entity_files_real_helper(entity_repository, loop, default_language),
         "get_file_bytes": _build_get_file_bytes_real_helper(file_repository, loop),
         "get_segmentation": _build_get_segmentation_real_helper(segmentation_repository, loop, default_language),
+        "get_page_text": _build_get_page_text_real_helper(segmentation_repository, loop, default_language),
         "get_url_text": _build_get_url_text_real_helper(entity_repository, url_fetcher, loop, default_language),
         "translate_text": _build_translate_text_real_helper(translation_port, loop),
         **build_parallel_read_helpers(
@@ -191,6 +194,14 @@ def build_real_exec_namespace(
     }
     if target_shared_id is not None:
         _scoped_entity_reads(namespace, {target_shared_id})
+    # Bound LAST, so every lookup it makes at call time sees the wrappers above.
+    namespace["for_each_entity"] = build_for_each_entity_helper(
+        entity_api=entity_api,
+        loop=loop,
+        namespace=namespace,
+        default_language=default_language,
+        target_shared_id=target_shared_id,
+    )
     namespace["TARGET_SHARED_ID"] = target_shared_id
     return namespace
 
@@ -217,6 +228,7 @@ def build_dry_run_namespace(
     hidden_property: str | None = None,
     evaluation_scope: set[str] | None = None,
     evaluation_templates: set[str] | None = None,
+    on_entities_read: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Construct the dry-run exec namespace: REAL reads, recorded writes.
 
@@ -304,6 +316,7 @@ def build_dry_run_namespace(
         "get_entity_files": _build_get_entity_files_real_helper(entity_repository, loop, default_language),
         "get_file_bytes": _build_get_file_bytes_real_helper(file_repository, loop),
         "get_segmentation": _build_get_segmentation_real_helper(segmentation_repository, loop, default_language),
+        "get_page_text": _build_get_page_text_real_helper(segmentation_repository, loop, default_language),
         "get_url_text": _build_get_url_text_real_helper(entity_repository, url_fetcher, loop, default_language),
         "translate_text": _build_translate_text_real_helper(translation_port, loop),
         **build_parallel_read_helpers(
@@ -337,6 +350,19 @@ def build_dry_run_namespace(
         # before: the measured property's stored value is the one thing no read
         # may return, whichever shape it takes.
         _measured_property_guarded_reads(namespace, hidden_property)
+    # Bound after every wrapper: for_each_entity resolves its reads/writes from
+    # this namespace at call time, so the scope/exclusion/hidden-property rules
+    # apply to the streamed entities exactly as they do to direct helper calls.
+    namespace["for_each_entity"] = build_for_each_entity_helper(
+        entity_api=entity_api,
+        loop=loop,
+        namespace=namespace,
+        default_language=default_language,
+        entity_scope=entity_scope,
+        exclude_scope=exclude_scope,
+        target_shared_id=target_shared_id,
+        on_progress=on_entities_read,
+    )
     namespace["TARGET_SHARED_ID"] = target_shared_id
     return namespace
 
@@ -354,9 +380,15 @@ def run_script_sync(
     contents; the side effects are whatever the bound helpers do.
 
     Source is rejected by :func:`validate_script_source` BEFORE ``exec`` (the
-    static introspection gate) and the pass is bounded by a wall-clock deadline.
+    static introspection gate) and by :func:`materialisation_problem` (a script
+    that discovers the entity set and reads it in Python grows with the scope;
+    it must use ``for_each_entity``). The pass is bounded by a wall-clock
+    deadline.
     """
     rejection = validate_script_source(code)
+    if rejection is not None:
+        return None, rejection
+    rejection = materialisation_problem(code)
     if rejection is not None:
         return None, rejection
     try:

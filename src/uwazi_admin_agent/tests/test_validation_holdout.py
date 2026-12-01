@@ -61,11 +61,11 @@ class _RecordingEntityApi:
         self.calls.append(("by_text", search_term))
         return _result(self._entities)
 
-    async def get_entities_by_template(self, template_name, language, limit):
+    async def get_entities_by_template(self, template_name, language, limit, start_from=0):
         self.calls.append(("by_template", template_name))
         return _result(self._entities)
 
-    async def search_entities_by_filter(self, template_name, filters, language, limit, published=None):
+    async def search_entities_by_filter(self, template_name, filters, language, limit, published=None, start_from=0):
         self.calls.append(("by_filter", template_name))
         return _result(self._entities)
 

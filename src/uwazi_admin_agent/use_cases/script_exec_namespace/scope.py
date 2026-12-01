@@ -161,6 +161,15 @@ def _excluded_entity_reads(namespace: dict[str, Any], excluded: set[str]) -> Non
 
     namespace["get_segmentation"] = get_segmentation
 
+    base_page_text = namespace["get_page_text"]
+
+    def get_page_text(shared_id: str, page: int = 1, language: str | None = None) -> Any:
+        if shared_id in excluded:
+            return None
+        return base_page_text(shared_id, page, language)
+
+    namespace["get_page_text"] = get_page_text
+
 
 def _scoped_entity_reads(
     namespace: dict[str, Any],
@@ -178,7 +187,8 @@ def _scoped_entity_reads(
       per-entity loop must skip it exactly as it would for an entity with no
       files);
     - ``get_segmentation``: ``None`` for a sharedId outside the scope (same
-      "missing, continue" contract the helper already documents).
+      "missing, continue" contract the helper already documents);
+    - ``get_page_text`` (its page-scoped sibling): the same ``None``.
     """
     excluded = exclude or set()
     namespace["query_entities"] = _scoped_read_wrapper(namespace["query_entities"], scope - excluded)
@@ -201,6 +211,15 @@ def _scoped_entity_reads(
         return base_segmentation(shared_id, language)
 
     namespace["get_segmentation"] = get_segmentation
+
+    base_page_text = namespace["get_page_text"]
+
+    def get_page_text(shared_id: str, page: int = 1, language: str | None = None) -> Any:
+        if shared_id not in scope or shared_id in excluded:
+            return None
+        return base_page_text(shared_id, page, language)
+
+    namespace["get_page_text"] = get_page_text
 
 
 def full_mode_usage_error(mode: str) -> str:

@@ -465,6 +465,68 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
   after clean batches. You do NOT manage concurrency, chunking, or retries —
   pass the WHOLE list in ONE call:
 
+  MEMORY — THE SCOPE IS THE MEMORY YOU SPEND.
+  Every bulk READ returns its whole result, so a 10 000-id
+  `get_segmentation_parallel` call is ~750 MB of paragraph dicts, and raw file
+  bytes are ~1 MB per entity: a pass that holds a large scope at once can
+  exhaust the server and end the run (and the operator's session) mid-way. Rules:
+    - For a value on ONE page use `get_page_text_parallel` (a few KB per entity)
+      instead of `get_segmentation_parallel`; for one entity use `get_page_text`.
+    - Above ~200 ids these read helpers return a LAZY dict-like view that
+      fetches on access and keeps only a small window in RAM. SUBSCRIPT or
+      ITERATE it (`for sid in results: results[sid]`, `results.items()`) —
+      NEVER `dict(results)`, `list(results.values())`, `json.dumps(results)` or
+      `.to_dict()`, which materialise the whole scope and defeat it.
+    - Read one entity's file bytes only when you actually parse that entity;
+      never collect every entity's bytes into a list first.
+  A pass that still grows past the configured ceiling is ABORTED CLEANLY with
+  the rows it already recorded kept — but a task that reads a page per entity
+  never gets near it.
+
+  STREAMING EXTRACTION — `for_each_entity` (USE THIS for any read-then-write
+  task over more than ~200 entities; it is the ONLY pattern that stays flat)
+  Do NOT fetch the scope and loop over it. Write a tiny handler and let the
+  tool own the loop: it pages the discovery, fetches ONE entity's data, calls
+  your handler, records what it returns, and DROPS it before the next entity.
+  Peak memory is one batch, whatever the scope — 700 or 70 000 entities.
+  A script that discovers entities and then reads them in a Python loop (or
+  calls `query_entities_full` with a large or absent `limit`) is REJECTED before
+  it runs — if the task reads per entity, it MUST use `for_each_entity`.
+
+      def handle(entity, read):
+          # entity: {shared_id, title, template_name, language, metadata}
+          # read:   page(n=1) / segmentation() / files() / file_bytes(name) / url_text()
+          text = read.page(1)                 # ONE page, not the whole document
+          year = extract_year(text)           # your pure extraction logic
+          if year is None:
+              return {"skip": "no_match"}     # or None, or {"skip": "no_page_1"}
+          return {"metadata": {"year": year}, "context": first_date_line(text)}
+
+      summary = for_each_entity(
+          handle,
+          template_name="Document",
+          filters=[{"property_name": "document_type", "values": []}],
+          language="en",
+          batch_size=100,
+      )
+      # summary -> {"processed", "recorded", "skipped", "failed", "read", "truncated"}
+
+  The handler's RETURN decides what is recorded; do not call `record_change`
+  yourself inside it:
+    None                                    -> processed, nothing recorded
+    {"skip": reason, "detail"?, "context"?} -> a skipped row
+    {"metadata": {...}, "context"?}         -> one update (op defaults to update)
+    {"op": "delete"} / {"op": "publish"} / {"op": "unpublish"}
+    {"op": "create", "metadata": {...}, "title": ...}
+  An exception inside the handler is recorded as `extraction_error` for THAT
+  entity and the pass CONTINUES (one bad entity never ends the run).
+  `entity["metadata"]` carries the current values, so the handler can skip
+  entities that already hold the target value before reading any document.
+  `filters` uses the same shape as `query_entities(by_filter)`: a list of
+  `{"property_name": ..., "values": [...]}` (select) or
+  `{"property_name": ..., "date_from": ..., "date_to": ...}` (date range).
+  The discovery stops at Uwazi's 10 000-result window (`truncated: True`).
+
     update_entities_parallel(entities_dicts, language='en')
         EXACT same contract and return shape as `update_entities` (list of
         result dicts, input order). Replaces the "chunk in ~50s" loop:
@@ -493,6 +555,15 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
         when the entity has no primary document / no ready segmentation).
         Collect all shared_ids first, then fetch them in ONE call — SUBSCRIPT
         the result: `seg = get_segmentation_parallel(ids)[sid]`.
+        Above ~200 ids this is a LAZY view: subscript or iterate it, never
+        materialise it (see MEMORY above).
+    get_page_text_parallel(shared_ids, page=1, language=None)
+        Bulk `get_page_text`: returns `{shared_id: text_or_None}` where the
+        text is ONLY the requested page (a few KB per entity). PREFER this over
+        `get_segmentation_parallel` whenever the value lives on one page — a
+        document date at the top of page 1, a header, a reference number. It is
+        fetched in bounded batches, so a several-thousand-entity task stays
+        small. SUBSCRIPT it: `text = get_page_text_parallel(ids, page=1)[sid]`.
     move_files_to_entity_parallel(moves, language='en')
         Parallel file-move for MERGE tasks (one task per TARGET, so different
         targets' uploads overlap; each target's own files still move
@@ -666,6 +737,17 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
       `kind == "document"` filter answers whether a document exists at all
       (`no_document`), and only then is a missing segmentation
       (`no_segmentation`) the right reason.
+
+  get_page_text(shared_id, page=1, language=None)
+      The PAGE-SCOPED form of `get_segmentation`: returns ONLY that page's text
+      as one string (pages are 1-indexed). `None` = no primary document / no
+      ready segmentation (same as `get_segmentation`); `""` = the page exists
+      but carries no text. USE THIS whenever the value lives on ONE page — a
+      document date at the top of page 1, a header, a reference number. It is
+      10-30x smaller than the whole segmentation dict (a few KB vs ~75 KB), and
+      that difference is what lets a several-thousand-entity task run without
+      exhausting the server's memory. Read the whole document only when the
+      value genuinely can be anywhere in it.
 
   get_url_text(shared_id, language=None)
       Fetch an entity's SOURCE PAGE URL and return the page body decoded as text
@@ -1399,8 +1481,16 @@ not hunt for it there. Same sample-derived extractor shape, different source:
 1. Author it with `author_html_extractor` (signature unchanged: it just receives
    text). Sample with `peek_segmentation_by_entity` when the tool's own HTML
    samples come back empty.
-2. Feed it `seg["text"]` — every paragraph joined in reading order — or the bulk
-   `get_segmentation_parallel(shared_ids, language)`. `None` -> count missing.
+2. For a scope above ~200 entities, drive the extraction with `for_each_entity`
+   and read `read.page(1)` (or `read.segmentation()` when the value can be
+   anywhere): the tool streams one entity at a time, so memory stays flat.
+   `read.page(n)` returns that page's text, `None` when there is no document or
+   no ready segmentation; `read.segmentation()` returns the whole document dict
+   when one page is not enough. Never fetch the scope and loop over it.
+   A script that must read a bounded set (a sample, a handful of ids) can still
+   call `get_segmentation(sid)` / `get_page_text(sid, page=n)` directly, and the
+   bulk `get_segmentation_parallel(shared_ids, language)` for a small batch.
+   `None` -> count missing.
    `p["type"]` carries Uwazi's LABELS ("Text", "Section header", "List item",
    "Page header", "Page footer", "Table", ...), never the enum ids
    (`section_header`) nor a generic `paragraph`: a filter written against a

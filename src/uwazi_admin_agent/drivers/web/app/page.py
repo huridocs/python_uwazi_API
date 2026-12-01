@@ -114,6 +114,57 @@ def app_page(instance_url: str) -> None:
     _build_page()
 
 
+def _configure_file_logging() -> None:
+    """Mirror the process log into ``data/logs/admin-agent.log``.
+
+    A local run's output goes to whatever terminal started it, so once the
+    scrollback is gone there is no record of what the RSS was or which phase
+    grew. One file sink at a KNOWN path fixes that: the phase lines, the memory
+    watchdog and the pass errors are all there after the fact.
+    """
+    from uwazi_admin_agent.configuration import DATA_DIR
+
+    log_path = DATA_DIR / "logs" / "admin-agent.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        logger.add(
+            log_path,
+            rotation="20 MB",
+            retention=5,
+            level="INFO",
+            enqueue=False,
+            format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <7} | {name}:{line} - {message}",
+        )
+    except OSError as exc:
+        logger.warning("could not open the log file {}: {}", log_path, exc)
+        return
+    logger.info("admin agent log file: {}", log_path)
+
+
+def _start_memory_monitor() -> None:
+    """Start the process-wide RSS monitor (thread dumps at the thresholds).
+
+    The pass guard only wraps the pass's own code. A real run that grows outside
+    it needs the stack of whoever is allocating, so this logs every thread's
+    frames when RSS crosses 500 MB / 1 GB / 1.5 GB / 2 GB / …
+    Set ``ADMIN_MEMORY_MONITOR=0`` to switch it off, ``ADMIN_MEMORY_TRACEMALLOC=1``
+    to also print the top allocation sites (slower; for a diagnosis run).
+    """
+    if os.environ.get("ADMIN_MEMORY_MONITOR", "1") == "0":
+        return
+    from uwazi_admin_agent.use_cases.memory_monitor import DEFAULT_THRESHOLDS_MB, MemoryMonitor
+
+    raw = os.environ.get("ADMIN_MEMORY_DUMP_MB", "")
+    thresholds = tuple(int(part) for part in raw.split(",") if part.strip().isdigit()) or DEFAULT_THRESHOLDS_MB
+    if os.environ.get("ADMIN_MEMORY_TRACEMALLOC", "0") == "1":
+        import tracemalloc
+
+        tracemalloc.start(10)
+        logger.info("memory monitor: tracemalloc tracing enabled")
+    MemoryMonitor(thresholds_mb=thresholds).start()
+    logger.info("memory monitor: thresholds {} MB", thresholds)
+
+
 def main() -> None:
     """Run the NiceGUI server (uvicorn under the hood) on port 5055.
 
@@ -133,6 +184,8 @@ def main() -> None:
     socket that carries no session cookie cannot drive another browser's
     client.
     """
+    _configure_file_logging()
+    _start_memory_monitor()
     _register_static_and_routes()
     _install_socket_guard()
     port = int(os.environ.get("ADMIN_WEB_PORT", "5055"))

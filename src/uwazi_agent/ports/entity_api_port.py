@@ -32,6 +32,7 @@ class EntityApiPort(ABC):
         template_name: str,
         language: str,
         limit: int,
+        start_from: int = 0,
     ) -> AgentEntitySearchResult: ...
 
     @abstractmethod
@@ -42,6 +43,7 @@ class EntityApiPort(ABC):
         language: str,
         limit: int,
         published: bool | None = None,
+        start_from: int = 0,
     ) -> AgentEntitySearchResult: ...
 
     @abstractmethod

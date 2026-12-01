@@ -13,6 +13,7 @@ from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
 from uwazi_admin_agent.use_cases.parallel_script_helpers import (
     assert_unique_move_targets,
 )
+from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory
 
 
 def _noop_add_info(title: str, children: list | tuple | str | None = None, keep: bool = False) -> dict:
@@ -43,12 +44,19 @@ def _noop_record_skipped(
 
 
 def _append_record(records: list[dict[str, Any]], record: dict[str, Any]) -> None:
-    """Append one recorder row, refusing to let a pass grow without bound."""
+    """Append one recorder row, refusing to let a pass grow without bound.
+
+    Two bounds: the row cap, and the process RSS ceiling checked every 8 rows
+    (one small procfs read, amortised). The memory check turns "the host OOM
+    killer ends the server mid-pass" into a clean abort that keeps the rows.
+    """
     if len(records) >= MAX_DRY_RUN_RECORDS:
         raise RuntimeError(
             f"dry-run record cap exceeded ({MAX_DRY_RUN_RECORDS} rows); "
             "the script is recording more operations than a single pass may."
         )
+    if len(records) % 8 == 0:
+        check_pass_memory()
     list.append(records, record)
 
 
@@ -190,6 +198,9 @@ def _dry_run_write_helpers(records: list[dict[str, Any]]) -> dict[str, Any]:
                     "language": language,
                     "basis": [str(b) for b in d.get("basis") or []],
                     "context": context,
+                    # The entity's current row as read during the scan (streaming
+                    # driver only): hydration compares against THIS, no re-fetch.
+                    "_current": d.get("_current"),
                 },
             )
         return [{"shared_id": d.get("shared_id"), "success": True} for d in entities_dicts]

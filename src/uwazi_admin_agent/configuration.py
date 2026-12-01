@@ -163,6 +163,45 @@ MAX_ENTITIES_READ_PER_PASS: int = 20_000
 # a recorded pass can accumulate before that fires.
 MAX_DRY_RUN_RECORDS: int = 200_000
 
+# --- memory guard + lazy bulk results ------------------------------------------
+#
+# A generated script decides how much of the instance it holds at once: the bulk
+# read helpers used to return a dict of EVERY fetched value, so a script that
+# passed the whole scope to ``get_segmentation_parallel``/``get_file_bytes_parallel``
+# grew with the scope. A real production pass reached ~4.9 GiB of RSS and the
+# HOST OOM killer took the admin server (and every operator's session) with it.
+#
+# Two independent bounds now exist:
+#
+# 1. Above ``LAZY_RESULTS_THRESHOLD`` ids the bulk READ helpers return a lazy,
+#    dict-like view (``use_cases.lazy_results.LazyResults``) that fetches on
+#    access through the existing on-disk cache and keeps only a small window in
+#    RAM. Small results stay plain dicts, so short runs and tests are unchanged.
+# 2. The pass checks its own RSS between batches and ABORTS CLEANLY above
+#    ``PASS_MAX_RSS_MB`` — keeping every row recorded so far (the same path a
+#    budget halt takes) instead of being killed mid-write.
+#
+# The ceiling sits below the smallest production container we know of, so the
+# abort happens while there is still headroom to finish the pass row and answer
+# the browser. Override per host with ``ADMIN_PASS_MAX_RSS_MB`` (0 disables).
+PASS_MAX_RSS_MB: int = int(os.environ.get("ADMIN_PASS_MAX_RSS_MB", "2048"))
+
+# Ids above which a bulk read helper returns the lazy view instead of a dict.
+# 200 is where a plain dict stops being cheap (a segmentation is ~75 KB); above
+# it the view fetches in BATCHED_READ_CHUNK_SIZE pages and keeps a
+# LAZY_RESULTS_CACHE_SIZE window (~15 MB) resident.
+LAZY_RESULTS_THRESHOLD: int = int(os.environ.get("ADMIN_LAZY_RESULTS_THRESHOLD", "200"))
+
+# Values a lazy view keeps in RAM (LRU). Must be at least one fetch chunk so a
+# chunk is not evicted while it is being iterated.
+LAZY_RESULTS_CACHE_SIZE: int = int(os.environ.get("ADMIN_LAZY_RESULTS_CACHE_SIZE", "200"))
+
+# Ids per batch inside the batched read helpers (``get_page_text_parallel`` and
+# one lazy-view page): fetch a bounded slice, keep only the extracted result,
+# check the memory guard after each slice — peak memory is one batch plus the
+# (small) result.
+BATCHED_READ_CHUNK_SIZE: int = int(os.environ.get("ADMIN_BATCHED_READ_CHUNK_SIZE", "100"))
+
 # Number of entities to apply per batch during execute. Consumed in Phase 5.
 EXECUTE_BATCH_SIZE: int = 50
 

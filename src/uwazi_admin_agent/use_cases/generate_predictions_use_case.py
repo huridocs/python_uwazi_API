@@ -33,6 +33,7 @@ from typing import Any
 
 from loguru import logger
 
+from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmUsage
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome, plan_outcome, plan_refusal
 from uwazi_admin_agent.domain.property_evidence import basis_context_text
@@ -62,7 +63,7 @@ from uwazi_admin_agent.ports.template_label_port import TemplateLabelPort
 from uwazi_admin_agent.ports.text_cache_port import TextCachePort
 from uwazi_admin_agent.ports.translation_port import TranslationPort
 from uwazi_admin_agent.ports.url_fetcher_port import UrlFetcherPort
-from uwazi_admin_agent.use_cases.parallel_executor import ParallelExecutor
+from uwazi_admin_agent.use_cases.pass_memory import PassMemoryWatchdog, check_pass_memory, rss_report
 from uwazi_admin_agent.use_cases.script_exec_namespace import build_dry_run_namespace, run_script_sync
 from uwazi_admin_agent.use_cases.throttle_controller import ThrottleController
 from uwazi_agent.ports.entity_api_port import EntityApiPort
@@ -110,20 +111,23 @@ def _fetch_raws(
     if not ordered:
         return raws
 
-    def _task(shared_id: str, language: str):
-        def _run() -> dict[str, Any]:
-            return asyncio.run(entity_repository.get_raw_by_shared_id(shared_id, language))
-
-        return _run
-
-    values, errors = ParallelExecutor(ThrottleController()).run(
-        [_task(shared_id, language) for shared_id, language in ordered]
-    )
-    for pair, value, error in zip(ordered, values, errors):
-        if error is not None:
-            logger.warning("raw fetch failed for shared_id={} language={}: {}", pair[0], pair[1], error)
-            continue
-        raws[pair] = value
+    # SEQUENTIAL on the caller's thread: a real post-scan hydration reached
+    # 8 GB doing these same reads through a ThreadPoolExecutor (the stacks
+    # showed the pool workers stuck in urllib3 while every result accumulated),
+    # while the identical blocking fetch on the pass's own thread — the one that
+    # read 6 000+ pages flat during the scan — did not grow. The pass calls this
+    # in chunks, so only one chunk's raws exist at a time.
+    loop = asyncio.new_event_loop()
+    try:
+        for shared_id, language in ordered:
+            try:
+                raws[(shared_id, language)] = loop.run_until_complete(
+                    entity_repository.get_raw_by_shared_id(shared_id, language)
+                )
+            except Exception as exc:  # noqa: BLE001 — hydration is context, never fatal
+                logger.warning("raw fetch failed for shared_id={} language={}: {}", shared_id, language, exc)
+    finally:
+        loop.close()
     return raws
 
 
@@ -159,6 +163,7 @@ def _apply_hydration(
     template_labels: TemplateLabelPort | None = None,
     property_types: dict[str, str] | None = None,
     type_lookup: Callable[[str], dict[str, str]] | None = None,
+    indexes: list[int] | None = None,
 ) -> None:
     """Fill each row from the raw of ITS OWN entity-language pair (pure).
 
@@ -182,7 +187,9 @@ def _apply_hydration(
     """
     types = dict(property_types or {})
     resolved_by_template: dict[str, dict[str, str]] = {}
-    for index, suggestion in enumerate(suggestions):
+    positions = list(range(len(suggestions))) if indexes is None else list(indexes)
+    for index in positions:
+        suggestion = suggestions[index]
         if suggestion.op == INFO_OP:
             # Display-only rows name no entity, so there is nothing to hydrate.
             continue
@@ -262,6 +269,7 @@ def hydrate_current_values(
     template_labels: TemplateLabelPort | None = None,
     property_types: dict[str, str] | None = None,
     type_lookup: Callable[[str], dict[str, str]] | None = None,
+    snapshots: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Fill each row's before-state and its display identity from the live raws.
 
@@ -287,9 +295,43 @@ def hydrate_current_values(
     ]
     if not indexes:
         return
-    pairs = {(suggestions[index].shared_id, _raw_language(suggestions[index], default_language)) for index in indexes}
-    raws = _fetch_raws(entity_repository, pairs)
-    _apply_hydration(suggestions, raws, default_language, template_labels, property_types, type_lookup)
+    # CHUNKED: fetch one batch of raws, apply it, and drop it before the next.
+    # Holding every raw (and every in-flight future) of a 6 000-row pass at once
+    # is what turned the post-scan phase into an 8 GB spike.
+    known = snapshots or {}
+    chunk = max(1, BATCHED_READ_CHUNK_SIZE)
+    for start in range(0, len(indexes), chunk):
+        batch = indexes[start : start + chunk]
+        pairs: set[tuple[str, str]] = set()
+        raws: dict[tuple[str, str], dict[str, Any]] = {}
+        for index in batch:
+            suggestion = suggestions[index]
+            language = _raw_language(suggestion, default_language)
+            snapshot = known.get(suggestion.shared_id)
+            if snapshot is not None:
+                # The scan already read this entity: rebuild the raw SHAPE the
+                # hydration expects from it (no HTTP at all).
+                raws[(suggestion.shared_id, language)] = {
+                    "sharedId": suggestion.shared_id,
+                    "title": snapshot.get("title") or "",
+                    "metadata": snapshot.get("metadata") or {},
+                    "language": language,
+                    "template": snapshot.get("template_name"),
+                }
+            else:
+                pairs.add((suggestion.shared_id, language))
+        if pairs:
+            raws.update(_fetch_raws(entity_repository, pairs))
+        _apply_hydration(
+            suggestions,
+            raws,
+            default_language,
+            template_labels,
+            property_types,
+            type_lookup,
+            indexes=batch,
+        )
+        logger.debug("hydration: {}/{} rows", min(start + chunk, len(indexes)), len(indexes))
 
 
 class GeneratePredictionsUseCase:
@@ -391,6 +433,11 @@ class GeneratePredictionsUseCase:
         still produces and retires the ones it no longer does.
         """
         started = time.monotonic()
+        # The generation turn before this pass is not memory-guarded while it
+        # runs; if it already carried the process over the ceiling, abort HERE
+        # (cleanly, with the reason) instead of letting the scan inherit the
+        # growth and be killed by the kernel.
+        check_pass_memory()
         scope = list(entity_scope) if entity_scope is not None else None
         excluded = set(exclude_scope or ())
         if not is_validation_pass:
@@ -436,6 +483,7 @@ class GeneratePredictionsUseCase:
         #    reveals that a proposed value equals the stored one; the outcome
         #    filter turns such rows into display-only ``matched`` evidence. Both
         #    must run BEFORE the gate can judge.
+        rss_report("scan finished, building review rows")
         types = self._property_types_for(records)
         suggestions = records_to_suggestions(run_id, records, property_types=types)
         if is_validation_pass:
@@ -443,6 +491,15 @@ class GeneratePredictionsUseCase:
             # table shows it for scoring and the apply path refuses it.
             suggestions = [row.model_copy(update={"is_validation": True}) for row in suggestions]
         if suggestions:
+            # The streaming driver recorded each entity's current row while it
+            # was already in hand; hydrate from that instead of re-fetching the
+            # whole scope (the fetch phase is what reached 8 GB).
+            snapshots: dict[str, dict[str, Any]] = {}
+            for record in records:
+                snapshot = record.get("_current")
+                shared_id = record.get("shared_id")
+                if isinstance(snapshot, dict) and isinstance(shared_id, str) and shared_id not in snapshots:
+                    snapshots[shared_id] = snapshot
             await asyncio.to_thread(
                 hydrate_current_values,
                 self._entity_repository,
@@ -451,6 +508,7 @@ class GeneratePredictionsUseCase:
                 self._template_labels,
                 types,
                 self._property_types.property_types if self._property_types is not None else None,
+                snapshots,
             )
             suggestions = drop_unchanged_property_rows(suggestions)
 
@@ -635,11 +693,28 @@ class GeneratePredictionsUseCase:
                 entity_scope=set(scope) if scope is not None else None,
                 exclude_scope=excluded or None,
                 hidden_property=hidden_property,
+                # The streaming driver reports each page it reads, so a long
+                # for_each_entity pass ticks entities_done instead of showing a
+                # spinner for an hour.
+                on_entities_read=progress,
             )
-            result, error = run_script_sync(script, namespace)
+            # Out-of-band ceiling: a script can grow its own structures without
+            # calling a guarded helper or the recorder (a real run reached
+            # 18 GB that way). The watchdog injects PassMemoryExceeded into THIS
+            # thread, so the abort lands even inside a pure Python loop.
+            watchdog = PassMemoryWatchdog().start()
+            try:
+                result, error = run_script_sync(script, namespace)
+            finally:
+                watchdog.stop()
+                rss_report("script finished")
         finally:
             loop.close()
-        aborted = ledger.exceeded
+        # A memory abort is a SAFE abort, exactly like a budget halt: it keeps
+        # every row recorded before the ceiling and lets the pass finish as
+        # ABORTED, instead of failing it and losing the work (and instead of
+        # letting the host OOM killer end the server mid-pass).
+        aborted = ledger.exceeded or (error or "").startswith("PassMemoryExceeded")
         return result, error, aborted
 
 

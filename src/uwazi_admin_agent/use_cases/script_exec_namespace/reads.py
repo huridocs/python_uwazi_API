@@ -10,6 +10,7 @@ from typing import Any
 from loguru import logger
 
 from uwazi_admin_agent.configuration import MAX_ENTITIES_READ_PER_PASS
+from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory
 from uwazi_agent.domain.agent_entity import AgentEntity
 from uwazi_agent.domain.agent_entity_search_result import AgentEntitySearchResult
 from uwazi_agent.domain.agent_search_filter import AgentSearchFilter
@@ -52,6 +53,7 @@ def _real_sync_query_entities_factory(
         shared_ids: list[str] | None = None,
     ) -> Any:
         nonlocal seen
+        check_pass_memory()
         if seen >= MAX_ENTITIES_READ_PER_PASS:
             return f"Error: read budget of {MAX_ENTITIES_READ_PER_PASS} entities exhausted for this pass."
         started = time.monotonic()
@@ -121,6 +123,7 @@ def _real_full_entities_factory(
     ) -> Any:  # list[dict] (full entities) or str (error)
         nonlocal seen
         _ = shared_ids  # ignored: by_ids reads belong to query_entities
+        check_pass_memory()
         if seen >= MAX_ENTITIES_READ_PER_PASS:
             return f"Error: read budget of {MAX_ENTITIES_READ_PER_PASS} entities exhausted for this pass."
         if mode not in _SEARCH_MODES:

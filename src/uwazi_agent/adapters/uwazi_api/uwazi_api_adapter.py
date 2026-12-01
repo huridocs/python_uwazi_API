@@ -317,10 +317,11 @@ class UwaziApiAdapter(
         template_name: str,
         language: str,
         limit: int,
+        start_from: int = 0,
     ) -> AgentEntitySearchResult:
         def _fetch() -> AgentEntitySearchResult:
             entities = self._search_repo.get(
-                start_from=0,
+                start_from=start_from,
                 batch_size=limit,
                 template_name=template_name,
                 language=language,
@@ -336,6 +337,7 @@ class UwaziApiAdapter(
         language: str,
         limit: int,
         published: bool | None = None,
+        start_from: int = 0,
     ) -> AgentEntitySearchResult:
         def _search() -> AgentEntitySearchResult:
             self._validate_filter_properties(template_name, filters)
@@ -355,7 +357,7 @@ class UwaziApiAdapter(
             entities = self._search_repo.search_by_filter(
                 filters=search_filters,
                 template_name=template_name,
-                start_from=0,
+                start_from=start_from,
                 batch_size=limit,
                 language=language,
                 published=published,

@@ -33,6 +33,7 @@ from .dry_run import (
 from .files import (
     _build_get_entity_files_real_helper,
     _build_get_file_bytes_real_helper,
+    _build_get_page_text_real_helper,
     _build_get_segmentation_real_helper,
     _build_get_url_text_real_helper,
     _build_move_files_real_helper,
@@ -73,6 +74,7 @@ __all__ = [
     "NamedNamespace",
     "_build_get_entity_files_real_helper",
     "_build_get_file_bytes_real_helper",
+    "_build_get_page_text_real_helper",
     "_build_get_segmentation_real_helper",
     "_build_get_url_text_real_helper",
     "_build_move_files_real_helper",

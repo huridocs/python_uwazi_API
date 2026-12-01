@@ -103,8 +103,10 @@ class ValidationExcludingEntityApi(EntityApiPort):
         result = await self._inner.search_entities_by_text(search_term, template_name, language, limit)
         return drop_excluded(result, self._excluded)
 
-    async def get_entities_by_template(self, template_name: str, language: str, limit: int) -> AgentEntitySearchResult:
-        result = await self._inner.get_entities_by_template(template_name, language, limit)
+    async def get_entities_by_template(
+        self, template_name: str, language: str, limit: int, start_from: int = 0
+    ) -> AgentEntitySearchResult:
+        result = await self._inner.get_entities_by_template(template_name, language, limit, start_from)
         return drop_excluded(result, self._excluded)
 
     async def search_entities_by_filter(
@@ -114,8 +116,11 @@ class ValidationExcludingEntityApi(EntityApiPort):
         language: str,
         limit: int,
         published: bool | None = None,
+        start_from: int = 0,
     ) -> AgentEntitySearchResult:
-        result = await self._inner.search_entities_by_filter(template_name, filters, language, limit, published)
+        result = await self._inner.search_entities_by_filter(
+            template_name, filters, language, limit, published, start_from
+        )
         return drop_excluded(result, self._excluded)
 
     async def create_entities(self, entities: list[AgentEntityCreate], language: str) -> list[AgentEntityMutationResult]:

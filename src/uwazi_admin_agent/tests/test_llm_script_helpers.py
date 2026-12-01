@@ -394,7 +394,7 @@ def test_subset_scope_restricts_query_entities_full_too() -> None:
         entity_scope={"s3"},
     )
     script = """
-entities = query_entities_full(mode="by_template", template_name="Case")
+entities = query_entities_full(mode="by_template", template_name="Case", limit=5)
 result = [e["shared_id"] for e in entities]
 """
     result, error = run_script_sync(script, namespace)
@@ -414,7 +414,7 @@ def test_no_scope_leaves_discovery_unrestricted() -> None:
         dry_run_records=records,
     )
     script = """
-entities = query_entities_full(mode="by_template", template_name="Case")
+entities = query_entities_full(mode="by_template", template_name="Case", limit=5)
 result = [e["shared_id"] for e in entities]
 """
     result, error = run_script_sync(script, namespace)

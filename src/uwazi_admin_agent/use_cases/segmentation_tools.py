@@ -90,6 +90,36 @@ def segmentation_to_dict(seg: Segmentation) -> dict:
     }
 
 
+def page_text(segmentation: dict, page: int = 1) -> str:
+    """The joined text of ONE page of a ``segmentation_to_dict`` result (pure).
+
+    This is the page-scoped alternative to handing a script the whole document:
+    a document date at the top of page 1 needs page 1, not 146 paragraphs and
+    their geometry. The exec helper ``get_page_text`` wraps this, so the memory
+    a per-entity extraction holds is one page's text (a few KB) instead of the
+    full segmentation dict (~75 KB) or the raw PDF (~300 KB).
+
+    Page numbers are 1-indexed. Two fallbacks keep a script honest:
+
+    - a segmentation with NO page numbers at all (some instances/segmenters omit
+      them) returns the whole ``text`` — a short document is still readable,
+      and returning "" would skip every entity on such an instance;
+    - a page that exists but carries no text returns "" — the caller records a
+      skip, exactly as "page 1 only" asks.
+
+    Never raises: a non-dict / missing keys yield "".
+    """
+    if not isinstance(segmentation, dict):
+        return ""
+    paragraphs = segmentation.get("paragraphs") or []
+    numbered = [p for p in paragraphs if isinstance(p, dict) and isinstance(p.get("page_number"), int)]
+    if not numbered:
+        return str(segmentation.get("text") or "").strip()
+    return "\n".join(
+        str(paragraph.get("text") or "") for paragraph in numbered if paragraph["page_number"] == page
+    ).strip()
+
+
 def format_segmentation(seg: Segmentation) -> str:
     """Render a :class:`Segmentation` as page-ordered text (pure; unit-testable).
 

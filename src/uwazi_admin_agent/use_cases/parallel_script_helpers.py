@@ -98,12 +98,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from loguru import logger
 
-from uwazi_admin_agent.configuration import PARALLEL_WRITE_BATCH_SIZE
+from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE, PARALLEL_WRITE_BATCH_SIZE
 from uwazi_admin_agent.domain.batch_outcome import BatchOutcome, BatchVerdict
 from uwazi_admin_agent.domain.batch_split import split_batches
 from uwazi_admin_agent.domain.deleted_file import DeleteSource, to_deleted_file
@@ -122,8 +122,10 @@ from uwazi_admin_agent.use_cases.file_deletion import (
     plan_explicit_deletions,
 )
 from uwazi_admin_agent.use_cases.file_transfer import move_files_for_target
+from uwazi_admin_agent.use_cases.lazy_results import maybe_lazy
 from uwazi_admin_agent.use_cases.parallel_executor import ParallelExecutor
-from uwazi_admin_agent.use_cases.segmentation_tools import segmentation_to_dict
+from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory
+from uwazi_admin_agent.use_cases.segmentation_tools import page_text, segmentation_to_dict
 from uwazi_agent.domain.agent_entity import AgentEntity
 from uwazi_agent.domain.agent_entity_create import AgentEntityCreate
 from uwazi_agent.domain.agent_relationship_create import AgentRelationshipCreate
@@ -158,11 +160,17 @@ def build_parallel_read_helpers(
     executor: ParallelExecutor,
     segmentation_repository: SegmentationRepositoryPort | None = None,
 ) -> dict[str, Any]:
-    """Build the 3 parallel READ helpers (the real AND dry-run namespaces bind these)."""
+    """Build the parallel READ helpers (the real AND dry-run namespaces bind these).
+
+    ``get_segmentation_parallel``/``get_file_bytes_parallel`` return a LAZY view
+    above ``LAZY_RESULTS_THRESHOLD`` ids (see :mod:`...use_cases.lazy_results`),
+    so a large scope no longer means the whole result in RAM.
+    """
     return {
         "get_entity_files_parallel": _entity_files_parallel(entity_repository, default_language, executor),
         "get_file_bytes_parallel": _file_bytes_parallel(file_repository, executor),
         "get_segmentation_parallel": _segmentation_parallel(segmentation_repository, default_language, executor),
+        "get_page_text_parallel": _page_text_parallel(segmentation_repository, default_language, executor),
     }
 
 
@@ -963,6 +971,7 @@ def _entity_files_parallel(
         )
 
     def get_entity_files_parallel(shared_ids: list[str], language: str | None = None) -> dict[str, list[dict]]:
+        check_pass_memory()
         lang = language or default_language
         if not shared_ids:
             return {}
@@ -988,7 +997,7 @@ def _entity_files_parallel(
 def _file_bytes_parallel(
     file_repository: FileRepositoryPort | None,
     executor: ParallelExecutor,
-) -> Callable[[list[str]], dict[str, bytes | None]]:
+) -> Callable[[list[str]], Mapping[str, bytes | None]]:
     if file_repository is None:
         return _unwired_parallel(
             "get_file_bytes_parallel",
@@ -996,17 +1005,27 @@ def _file_bytes_parallel(
             "Wire FileRepositoryPort into the runtime/execute use case to enable bulk file-byte reads.",
         )
 
-    def get_file_bytes_parallel(filenames: list[str]) -> dict[str, bytes | None]:
+    def get_file_bytes_parallel(filenames: list[str]) -> Mapping[str, bytes | None]:
         if not filenames:
             return {}
         started = time.monotonic()
-        tasks = [_port_task(file_repository.get_file_bytes, name) for name in filenames]
-        values, complaints = _run_reads_with_retry(tasks, executor)
-        data = dict(zip(filenames, values, strict=True))
+
+        def _fetch(names: list[str]) -> dict[str, bytes | None]:
+            # The guard runs per chunk: a greedy caller that materialises the
+            # result aborts cleanly here instead of taking the host down.
+            check_pass_memory()
+            tasks = [_port_task(file_repository.get_file_bytes, name) for name in names]
+            values, complaints = _run_reads_with_retry(tasks, executor)
+            logger.debug("script get_file_bytes_parallel batch: {} files, {} complaint(s)", len(names), len(complaints))
+            return dict(zip(names, values, strict=True))
+
+        # File bytes are the heaviest payload (~1 MB per entity's documents):
+        # above the threshold the caller gets a lazy view, not the whole scope.
+        data = maybe_lazy(filenames, _fetch, name="get_file_bytes_parallel")
         logger.info(
-            "script get_file_bytes_parallel: {} files, {} complaint(s) ({:.1f}s)",
+            "script get_file_bytes_parallel: {} files, {} ({:.1f}s)",
             len(filenames),
-            len(complaints),
+            "materialised" if isinstance(data, dict) else "lazy view",
             time.monotonic() - started,
         )
         return data
@@ -1018,7 +1037,7 @@ def _segmentation_parallel(
     segmentation_repository: SegmentationRepositoryPort | None,
     default_language: str,
     executor: ParallelExecutor,
-) -> Callable[[list[str], str | None], dict[str, dict | None]]:
+) -> Callable[[list[str], str | None], Mapping[str, dict | None]]:
     if segmentation_repository is None:
         return _unwired_parallel(
             "get_segmentation_parallel",
@@ -1026,30 +1045,98 @@ def _segmentation_parallel(
             "Wire SegmentationRepositoryPort into the runtime/execute use case to enable bulk document-page-text reads.",
         )
 
-    def get_segmentation_parallel(shared_ids: list[str], language: str | None = None) -> dict[str, dict | None]:
+    def get_segmentation_parallel(shared_ids: list[str], language: str | None = None) -> Mapping[str, dict | None]:
         lang = language or default_language
         if not shared_ids:
             return {}
         started = time.monotonic()
 
-        def _fetch_segmentation(sid: str) -> dict | None:
-            try:
-                seg = asyncio.run(segmentation_repository.get_by_shared_id(sid, lang))
-            except SegmentationNotFoundError:
-                return None
-            return segmentation_to_dict(seg)
+        def _fetch(ids: list[str]) -> dict[str, dict | None]:
+            # Per-chunk guard (see get_file_bytes_parallel): a script that
+            # materialises the scope is stopped while there is still headroom.
+            check_pass_memory()
 
-        values, complaints = _run_reads_with_retry([_sid_task(_fetch_segmentation, sid) for sid in shared_ids], executor)
-        segs = dict(zip(shared_ids, values, strict=True))
+            def _fetch_segmentation(sid: str) -> dict | None:
+                try:
+                    seg = asyncio.run(segmentation_repository.get_by_shared_id(sid, lang))
+                except SegmentationNotFoundError:
+                    return None
+                return segmentation_to_dict(seg)
+
+            values, complaints = _run_reads_with_retry([_sid_task(_fetch_segmentation, sid) for sid in ids], executor)
+            logger.debug(
+                "script get_segmentation_parallel batch: {} entities, {} complaint(s)", len(ids), len(complaints)
+            )
+            return dict(zip(ids, values, strict=True))
+
+        # A segmentation dict is ~75 KB in RAM, so the whole scope would be
+        # hundreds of MB: above the threshold the script gets a lazy view.
+        segs = maybe_lazy(shared_ids, _fetch, name="get_segmentation_parallel")
         logger.info(
-            "script get_segmentation_parallel: {} entities, {} complaint(s) ({:.1f}s)",
+            "script get_segmentation_parallel: {} entities, {} ({:.1f}s)",
             len(shared_ids),
-            len(complaints),
+            "materialised" if isinstance(segs, dict) else "lazy view",
             time.monotonic() - started,
         )
         return segs
 
     return get_segmentation_parallel
+
+
+def _page_text_parallel(
+    segmentation_repository: SegmentationRepositoryPort | None,
+    default_language: str,
+    executor: ParallelExecutor,
+) -> Callable[..., dict[str, str | None]]:
+    """The page-scoped bulk read: only the requested page's text, fetched in batches.
+
+    This is the helper a large "value on page 1" task should use. Each entity
+    contributes a few KB of text instead of a ~75 KB segmentation dict (or a
+    ~300 KB PDF), and the fetch runs in bounded batches with the memory guard
+    between them, so the result dict — not the fetch — is the only growth.
+    """
+    if segmentation_repository is None:
+        return _unwired_parallel(
+            "get_page_text_parallel",
+            "segmentation_repository",
+            "Wire SegmentationRepositoryPort into the runtime/execute use case to enable bulk page-text reads.",
+        )
+
+    def get_page_text_parallel(
+        shared_ids: list[str],
+        page: int = 1,
+        language: str | None = None,
+    ) -> dict[str, str | None]:
+        lang = language or default_language
+        if not shared_ids:
+            return {}
+        started = time.monotonic()
+        texts: dict[str, str | None] = {}
+        chunk = max(1, BATCHED_READ_CHUNK_SIZE)
+
+        def _fetch_page(sid: str) -> str | None:
+            try:
+                seg = asyncio.run(segmentation_repository.get_by_shared_id(sid, lang))
+            except SegmentationNotFoundError:
+                return None
+            return page_text(segmentation_to_dict(seg), page)
+
+        for start in range(0, len(shared_ids), chunk):
+            batch = list(shared_ids[start : start + chunk])
+            check_pass_memory()
+            values, _complaints = _run_reads_with_retry([_sid_task(_fetch_page, sid) for sid in batch], executor)
+            texts.update(zip(batch, values, strict=True))
+            logger.debug("script get_page_text_parallel: {}/{} entities", len(texts), len(shared_ids))
+
+        logger.info(
+            "script get_page_text_parallel: {} entities page {} ({:.1f}s)",
+            len(shared_ids),
+            page,
+            time.monotonic() - started,
+        )
+        return texts
+
+    return get_page_text_parallel
 
 
 def _sid_task(fetch: Callable[[str], Any], sid: str) -> Callable[[], Any]:

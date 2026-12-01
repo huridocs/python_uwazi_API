@@ -17,7 +17,8 @@ from uwazi_admin_agent.ports.segmentation_repository_port import SegmentationRep
 from uwazi_admin_agent.ports.translation_port import TranslationPort
 from uwazi_admin_agent.ports.url_fetcher_port import UrlFetcherPort, UrlFetchError
 from uwazi_admin_agent.use_cases.file_transfer import move_files_for_target
-from uwazi_admin_agent.use_cases.segmentation_tools import segmentation_to_dict
+from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory
+from uwazi_admin_agent.use_cases.segmentation_tools import page_text, segmentation_to_dict
 from uwazi_api.domain.exceptions import SegmentationNotFoundError
 
 
@@ -105,6 +106,7 @@ def _build_get_entity_files_real_helper(
         return get_entity_files_unwired
 
     def get_entity_files(shared_id: str, language: str | None = None) -> list[dict]:
+        check_pass_memory()
         lang = language or default_language
         started = time.monotonic()
         raw = loop.run_until_complete(entity_repository.get_raw_by_shared_id(shared_id, lang))
@@ -137,6 +139,7 @@ def _build_get_file_bytes_real_helper(file_repository: FileRepositoryPort | None
         return get_file_bytes_unwired
 
     def get_file_bytes(filename: str) -> bytes | None:
+        check_pass_memory()
         started = time.monotonic()
         data = loop.run_until_complete(file_repository.get_file_bytes(filename))
         # debug, not info: same aggregate-not-per-file logging rationale as above.
@@ -178,6 +181,7 @@ def _build_get_segmentation_real_helper(
         return get_segmentation_unwired
 
     def get_segmentation(shared_id: str, language: str | None = None) -> dict | None:
+        check_pass_memory()
         lang = language or default_language
         started = time.monotonic()
         try:
@@ -196,6 +200,58 @@ def _build_get_segmentation_real_helper(
         return result
 
     return get_segmentation
+
+
+def _build_get_page_text_real_helper(
+    segmentation_repository: SegmentationRepositoryPort | None,
+    loop: asyncio.AbstractEventLoop,
+    default_language: str,
+) -> Any:
+    """Build the real ``get_page_text`` bound into the real exec namespace.
+
+    The PAGE-SCOPED sibling of ``get_segmentation``: resolves the entity's
+    primary document for ``language`` and returns ONLY the requested page's text
+    as one string. A per-entity extraction (a date at the top of page 1, a
+    header, a reference number) holds a few KB instead of the whole segmentation
+    dict (~75 KB) or the raw PDF (~300 KB) — which is what makes a large scope
+    fit in RAM.
+
+    Returns ``None`` when the entity has no primary document or no ready
+    segmentation, and ``""`` when the page exists but carries no text (the
+    script records a skip). A segmentation that carries no page numbers at all
+    falls back to the whole text (see :func:`page_text`), so instances whose
+    segmenter omits page numbers still work.
+    """
+    if segmentation_repository is None:
+
+        def get_page_text_unwired(shared_id: str, page: int = 1, language: str | None = None) -> str | None:
+            raise RuntimeError(
+                "get_page_text requires a wired segmentation_repository (got None). "
+                "Wire SegmentationRepositoryPort into the runtime/execute use case to "
+                "enable document-page-text reading."
+            )
+
+        return get_page_text_unwired
+
+    def get_page_text(shared_id: str, page: int = 1, language: str | None = None) -> str | None:
+        check_pass_memory()
+        lang = language or default_language
+        started = time.monotonic()
+        try:
+            seg = loop.run_until_complete(segmentation_repository.get_by_shared_id(shared_id, lang))
+        except SegmentationNotFoundError:
+            return None
+        text = page_text(segmentation_to_dict(seg), page)
+        logger.debug(
+            "script get_page_text: {} page {} -> {} chars ({:.1f}s)",
+            shared_id,
+            page,
+            len(text),
+            time.monotonic() - started,
+        )
+        return text
+
+    return get_page_text
 
 
 def _build_get_url_text_real_helper(
@@ -237,6 +293,7 @@ def _build_get_url_text_real_helper(
         return get_url_text_unwired
 
     def get_url_text(shared_id: str, language: str | None = None) -> str | None:
+        check_pass_memory()
         started = time.monotonic()
         try:
             raw = loop.run_until_complete(entity_repository.get_raw_by_shared_id(shared_id, language or default_language))
