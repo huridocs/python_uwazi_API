@@ -939,6 +939,24 @@ def recommendation_text(subs: Iterable[dict[str, Any]]) -> str:
     return max(candidates, key=len)
 
 
+def display_operation(ops: Iterable[str]) -> str:
+    """The ONE operation the review table lists for a row (pure).
+
+    A row's ``ops`` are every op recorded among its suboperations, in
+    first-appearance order. Listing them all made a cell read "update, matched"
+    — the write the operator can act on next to a display-only verdict, which
+    looks like two operations. The column shows the operation the row IS: the
+    first real write op, falling back to the first recorded op when every op is
+    display-only (``matched``/``skipped``/``info``). The remaining ops stay
+    available on the badge's tooltip.
+    """
+    ordered = [op for op in ops if op]
+    if not ordered:
+        return ""
+    display_only = DISPLAY_ONLY_OPS | {"excluded"}
+    return next((op for op in ordered if op not in display_only), ordered[0])
+
+
 def _operation_words(item: OperationReviewRow) -> str:
     """The Operation column's text for one review row (pure).
 

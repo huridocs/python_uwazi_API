@@ -1064,9 +1064,7 @@ def _segmentation_parallel(
                 return segmentation_to_dict(seg)
 
             values, complaints = _run_reads_with_retry([_sid_task(_fetch_segmentation, sid) for sid in ids], executor)
-            logger.debug(
-                "script get_segmentation_parallel batch: {} entities, {} complaint(s)", len(ids), len(complaints)
-            )
+            logger.debug("script get_segmentation_parallel batch: {} entities, {} complaint(s)", len(ids), len(complaints))
             return dict(zip(ids, values, strict=True))
 
         # A segmentation dict is ~75 KB in RAM, so the whole scope would be

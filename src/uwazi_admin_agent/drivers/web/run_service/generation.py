@@ -21,7 +21,12 @@ from uwazi_admin_agent.domain.llm_budget import LlmBudget
 from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus, can_plan_run
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome
 from uwazi_admin_agent.domain.prompt_chat import ChatMessage, build_final_prompt_from_chat
-from uwazi_admin_agent.domain.prompt_revision import prompt_with_previous_script, script_repair_request
+from uwazi_admin_agent.domain.prompt_revision import (
+    is_script_rejection,
+    prompt_with_previous_script,
+    repair_request,
+    script_rejection_request,
+)
 from uwazi_admin_agent.domain.review_refresh import (
     ReconciliationSummary,
 )
@@ -51,6 +56,36 @@ from .models import GenerateError, TableUpdateResult
 from .wiring import _paths, _script_caps_budget, build_suggestion_store, read_run_script
 
 
+async def _generate_repair(
+    use_case: GenerateScriptUseCase,
+    request: str,
+    on_stage: Callable[[str], None] | None,
+) -> GeneratedScript | None:
+    """One authoring turn for a repair request, bounded by the memory watchdog."""
+    if on_stage is not None:
+        on_stage(STAGE_REPAIR)
+    watchdog = PassMemoryWatchdog().start()
+    try:
+        return await use_case.execute(request, on_stage=on_stage)
+    except Exception as exc:  # noqa: BLE001 — a failed repair keeps the original crash
+        logger.warning("script repair round failed: {}", exc)
+        return None
+    finally:
+        watchdog.stop()
+
+
+def _static_rejection(code: str) -> str | None:
+    """The safety gate's source rejection for ``code``, if any (pure).
+
+    Mirrors :func:`uwazi_admin_agent.use_cases.script_exec_namespace.namespace.run_script_sync`:
+    the same two gates, in the same order. Used to re-check a repaired script
+    BEFORE spending a planning pass on it.
+    """
+    from uwazi_admin_agent.use_cases.script_safety import materialisation_problem, validate_script_source
+
+    return validate_script_source(code) or materialisation_problem(code)
+
+
 async def _repair_failed_plan(
     use_case: GenerateScriptUseCase,
     *,
@@ -60,27 +95,41 @@ async def _repair_failed_plan(
     plan_kind: str | None,
     on_stage: Callable[[str], None] | None,
 ) -> GeneratedScript | None:
-    """ONE bounded repair round for a freshly generated script that crashed.
+    """ONE bounded repair round for a freshly generated script that failed to plan.
 
-    The traceback is re-opened as the authoring turn's user prompt (see
-    :func:`script_repair_request`): the SAME use case — same model, tools and
-    budget the first generation ran with — outputs a corrected full script.
-    Returns it, or ``None`` when the repair turn itself fails. The caller
-    re-plans the corrected source with ``script_override``; a repaired script
-    that crashes again does NOT loop — the caller keeps the original crash as
-    the run's failure and the operator's Retry stays the escape hatch.
+    The traceback is re-opened as the authoring turn's user prompt. A runtime
+    CRASH (the model wrote a helper or attribute that does not exist) uses
+    :func:`script_repair_request`; a safety-gate REJECTION uses
+    :func:`script_rejection_request`, which says the offending shape must be
+    replaced (stream the scope with ``for_each_entity``, bound a reference
+    lookup) instead of patching a typo that does not exist.
+
+    Returns the corrected script, or ``None`` when the repair turn itself fails.
+    A rejection is deterministic and checkable without running anything: a
+    repaired script the gate still refuses gets ONE more rejection-specific
+    turn (a partial fix otherwise spent a planning pass only to fail the same
+    way). The caller re-plans the corrected source with ``script_override``; a
+    repaired script that crashes again does NOT loop — the caller keeps the
+    original failure as the run's failure and the operator's Retry stays the
+    escape hatch.
     """
-    if on_stage is not None:
-        on_stage(STAGE_REPAIR)
-    repair_prompt = script_repair_request(prompt, failed_script, error, plan_kind)
-    watchdog = PassMemoryWatchdog().start()
-    try:
-        return await use_case.execute(repair_prompt, on_stage=on_stage)
-    except Exception as exc:  # noqa: BLE001 — a failed repair keeps the original crash
-        logger.warning("script repair round failed: {}", exc)
-        return None
-    finally:
-        watchdog.stop()
+    rejected = is_script_rejection(error)
+    repaired = await _generate_repair(
+        use_case,
+        repair_request(prompt, failed_script, error, plan_kind),
+        on_stage,
+    )
+    if repaired is None or not rejected:
+        return repaired
+    still_rejected = _static_rejection(repaired.python_code)
+    if still_rejected is None:
+        return repaired
+    logger.warning("script repair still rejected: {}", still_rejected)
+    return await _generate_repair(
+        use_case,
+        script_rejection_request(prompt, repaired.python_code, still_rejected, plan_kind),
+        on_stage,
+    )
 
 
 def _config_dict(validation_config: Any | None) -> dict[str, Any] | None:
@@ -300,13 +349,15 @@ async def _create_and_generate(
     try:
         await run_auto_scan(url, name, user, password, budget)
     except PredictionPassError as exc:
-        # 1. SELF-REPAIR, once: a script CRASH during the FIRST plan pass is a
-        #    model typo (the wrong helper name, an attribute the result object
-        #    does not have). The traceback is exactly the evidence the authoring
-        #    agent needs, so the same generation turn is re-opened with the
-        #    failed source and the crash text. An intent-gate REFUSAL is not
-        #    repaired: that is the design answering the prompt, and re-authoring
-        #    it would not know what to change.
+        # 1. SELF-REPAIR: a script CRASH during the FIRST plan pass is a model
+        #    typo (the wrong helper name, an attribute the result object does
+        #    not have); a safety-gate REJECTION is a source SHAPE the gate
+        #    refuses before running. Both are re-opened in the same generation
+        #    turn with the failed source and the exact error; a rejection has its
+        #    own instruction (restructure with for_each_entity) and gets ONE
+        #    recheck, because the gate can be evaluated without a plan pass. An
+        #    intent-gate REFUSAL is not repaired: that is the design answering
+        #    the prompt, and re-authoring it would not know what to change.
         repaired = (
             None
             if exc.refused

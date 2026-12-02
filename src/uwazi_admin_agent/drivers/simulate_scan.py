@@ -210,9 +210,7 @@ class RssSampler(threading.Thread):
     def _live_line(self, elapsed: float | None = None) -> str:
         seconds = time.monotonic() - self._t0 if elapsed is None else elapsed
         rss = self.timeline[-1][1] if self.timeline else self.start_mb
-        return (
-            f"[{seconds:6.1f}s] rss={rss:7.0f} MB ({rss - self.start_mb:+.0f})  peak={self.peak_mb:.0f} MB"
-        )
+        return f"[{seconds:6.1f}s] rss={rss:7.0f} MB ({rss - self.start_mb:+.0f})  peak={self.peak_mb:.0f} MB"
 
     def sample(self) -> float:
         rss = pass_memory.current_rss_mb()
@@ -243,7 +241,7 @@ class RssSampler(threading.Thread):
 # Scripts
 # --------------------------------------------------------------------------- #
 def streaming_script(batch_size: int) -> str:
-    return f'''
+    return f"""
 def handle(entity, read):
     text = read.page(1)
     if not text:
@@ -252,12 +250,12 @@ def handle(entity, read):
 
 summary = for_each_entity(handle, template_name="Document", filters=[], batch_size={batch_size})
 result = summary
-'''
+"""
 
 
 def legacy_script(entities: int, files_per_entity: int) -> str:
     """The pre-fix shape: materialise the set, then read and RETAIN per entity."""
-    return f'''
+    return f"""
 entities = query_entities_full(mode="by_template", template_name="Document", limit={entities})
 kept = []
 for d in entities:
@@ -268,7 +266,7 @@ for d in entities:
     update_entities([{{"shared_id": d["shared_id"], "template_name": "Document",
                       "metadata": {{"year": 2025}}, "context": (seg or {{}}).get("text", "")[:200]}}])
 result = len(entities)
-'''
+"""
 
 
 # --------------------------------------------------------------------------- #

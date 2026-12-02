@@ -184,6 +184,14 @@ def test_a_locked_part_stays_independently_unselectable() -> None:
     assert locked["selectable"] is False
 
 
+def test_display_operation_lists_the_write_op_not_a_display_verdict() -> None:
+    assert view.display_operation(["update", "matched"]) == "update"
+    assert view.display_operation(["excluded", "update"]) == "update"
+    assert view.display_operation(["matched"]) == "matched"
+    assert view.display_operation(["update", "delete"]) == "update"
+    assert view.display_operation([]) == ""
+
+
 def test_operation_row_exposes_whether_any_part_is_runnable() -> None:
     item = _operation([_sub(1, status=SuggestionStatus.APPLIED)], applied=1)
     applied = view.operation_row(item)

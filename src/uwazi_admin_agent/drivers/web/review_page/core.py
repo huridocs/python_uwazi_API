@@ -35,6 +35,7 @@ from uwazi_admin_agent.drivers.web.operation_gate import (
     try_claim_run,
 )
 from uwazi_admin_agent.drivers.web.operations_view import (
+    display_operation,
     entities_of_refs,
     ids_of_refs,
     languages_of_refs,
@@ -397,7 +398,9 @@ def _change_table(state: dict[str, Any]) -> None:
           </q-td>
           <q-td key="ops" :props="props">
             <div class="row items-center no-wrap q-gutter-xs">
-              <q-badge v-for="op in props.row.ops_list" :key="op" outline color="grey-8" class="op-pill">{{ op }}</q-badge>
+              <q-badge v-for="op in props.row.ops_list" :key="op" outline color="grey-8" class="op-pill">{{ op }}
+                <q-tooltip v-if="props.row.ops_more">Also recorded: {{ props.row.ops_more }}</q-tooltip>
+              </q-badge>
             </div>
           </q-td>
           <q-td key="run_status" :props="props">
@@ -1565,7 +1568,13 @@ def _decorate_operation_payload(payload: dict[str, Any], item: Any) -> None:
     recommendation = recommendation_text(subs)
     payload["recommendation_full"] = recommendation
     payload["recommendation"] = _clip_text(recommendation, 160)
-    payload["ops_list"] = [op for op in str(payload.get("ops") or "").split(", ") if op]
+    # The Operation cell lists ONE op, not every op recorded among the parts:
+    # "update, matched" read as two operations when `matched` is only a
+    # display-only verdict. The tooltip keeps the full set available.
+    ops = [op for op in str(payload.get("ops") or "").split(", ") if op]
+    primary_op = display_operation(ops)
+    payload["ops_list"] = [primary_op] if primary_op else []
+    payload["ops_more"] = ", ".join(op for op in ops if op != primary_op)
     # The slot renders the parent and then one sibling `<q-tr>` per entry, so
     # both levels share the table's column grid.
     payload["children"] = subs

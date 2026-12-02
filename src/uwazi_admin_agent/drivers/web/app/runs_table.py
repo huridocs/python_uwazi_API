@@ -46,6 +46,7 @@ from .state import (
     _release_bulk_claim,
     _run_is_busy,
     _session_ended,
+    _status_label,
     _try_claim_bulk,
 )
 from .wizard import _new_task_wizard, _start_generation
@@ -77,7 +78,7 @@ def _columns() -> list[dict[str, Any]]:
         {"name": "modified", "label": "Modified", "field": "modified", "align": "right", "sortable": True},
         {"name": "deleted", "label": "Deleted", "field": "deleted", "align": "right", "sortable": True},
         {"name": "created_count", "label": "Created", "field": "created_count", "align": "right", "sortable": True},
-        {"name": "rewired", "label": "Rewired", "field": "rewired", "align": "right", "sortable": True},
+        {"name": "rewired", "label": "Reverted", "field": "rewired", "align": "right", "sortable": True},
         {"name": "actions", "label": "Actions", "field": "actions", "align": "center", "sortable": False},
     ]
 
@@ -325,7 +326,7 @@ def _selection_toolbar() -> None:
 
 
 def _export_tasks_csv() -> None:
-    """Download every task of this instance as CSV, prompts included.
+    """Open the task picker, then download the CSV for the selected tasks.
 
     The prompts are the point: the table shows counters only, and the operator
     needs the wording outside the app (review, diff, hand-off). A failure is
@@ -336,16 +337,77 @@ def _export_tasks_csv() -> None:
     if _session_ended(instance):
         return
     try:
-        content = export_tasks_csv(instance)
+        runs = list_runs(instance)
+    except Exception as exc:  # noqa: BLE001 — surface the failure, never a broken picker
+        ui.notify(f"Could not list the tasks: {exc}", type="negative", multi_line=True)
+        return
+    rows = [
+        {
+            "id": run.run_id,
+            "name": run.run_id,
+            "status": _status_label(run.status.value),
+            "created": run.created_at.strftime("%Y-%m-%d %H:%M"),
+        }
+        for run in sorted(runs, key=lambda item: item.created_at, reverse=True)
+    ]
+    if not rows:
+        ui.notify("There are no tasks to export yet.", type="warning")
+        return
+    with context.client.layout:
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl uw-dialog"):
+            modal_header(dialog, "Export tasks")
+            ui.label(
+                "Choose the tasks to include. The CSV carries each task's prompt and validated prompt; "
+                "status, counters and dates travel with it but are ignored on import."
+            ).classes("text-body2 text-grey-7")
+            table = (
+                ui.table(
+                    rows=rows,
+                    columns=[
+                        {"name": "name", "label": "Task", "field": "name", "align": "left", "sortable": True},
+                        {"name": "status", "label": "Status", "field": "status", "align": "left", "sortable": True},
+                        {"name": "created", "label": "Created", "field": "created", "align": "left", "sortable": True},
+                    ],
+                    row_key="id",
+                    selection="multiple",
+                    pagination={"rowsPerPage": 0, "sortBy": "created", "descending": True},
+                )
+                .props("flat separator=none")
+                .classes("w-full uw-table")
+            )
+            # Default: everything. The operator unticks what should stay behind.
+            table.selected = list(rows)
+            table.update()
+            with ui.row().classes("uw-dialog-footer"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
+                ui.button(
+                    "Export selected",
+                    icon="download",
+                    on_click=lambda: _download_selected_tasks(dialog, table, instance),
+                ).props("unelevated no-caps color=primary")
+    dialog.open()
+
+
+def _download_selected_tasks(dialog: Any, table: Any, instance: str) -> None:
+    """Download the CSV of the tasks ticked in the export picker."""
+    run_ids = [str(row["id"]) for row in (table.selected or []) if isinstance(row, dict) and row.get("id")]
+    if not run_ids:
+        ui.notify("Select at least one task to export.", type="warning")
+        return
+    if _session_ended(instance):
+        return
+    try:
+        content = export_tasks_csv(instance, run_ids)
     except Exception as exc:  # noqa: BLE001 — surface the failure, never a broken download
         ui.notify(f"Export failed: {exc}", type="negative", multi_line=True)
         return
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     ui.download.content(content.encode("utf-8"), filename=f"tasks-{stamp}.csv", media_type="text/csv")
+    dialog.close()
 
 
 def _import_tasks_csv() -> None:
-    """Open the upload dialog for a CSV previously produced by Export CSV.
+    """Open the upload dialog, then let the operator pick which rows to import.
 
     Import is the inverse of the export: the prompts travel, the counters do
     not. Tasks land as ``NOT_PLANNED`` — no AI and no Uwazi access — and the
@@ -355,7 +417,7 @@ def _import_tasks_csv() -> None:
     if _session_ended(instance):
         return
     with context.client.layout:
-        with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg"):
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl uw-dialog"):
             dialog.props("persistent")
             modal_header(dialog, "Import tasks from CSV")
             ui.label(
@@ -364,17 +426,19 @@ def _import_tasks_csv() -> None:
                 "Status, counters and dates are ignored: the prompts are what is portable."
             ).classes("text-body2 text-grey-7")
             ui.upload(
-                on_upload=lambda event: _handle_tasks_upload(event, dialog, instance),
+                on_upload=lambda event: _handle_tasks_upload(event, dialog, instance, tasks_area, actions_area),
                 auto_upload=True,
                 max_file_size=5_000_000,
             ).props('accept=".csv" flat').classes("w-full")
-            with ui.row().classes("q-mt-md w-full justify-end"):
-                ui.button("Cancel", on_click=dialog.close).props("color=grey-7 flat")
+            tasks_area = ui.column().classes("w-full gap-2")
+            actions_area = ui.row().classes("uw-dialog-footer")
+            with actions_area:
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
     dialog.open()
 
 
-async def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
-    """Parse the uploaded CSV, then ask for one confirmation before importing.
+async def _handle_tasks_upload(event: Any, dialog: Any, instance: str, tasks_area: Any, actions_area: Any) -> None:
+    """Parse the uploaded CSV, then show its tasks with checkboxes.
 
     NiceGUI 3 hands ``on_upload`` an :class:`UploadEventArguments` whose payload
     is ``event.file`` (a :class:`FileUpload` with an ASYNC ``read``); older
@@ -383,8 +447,8 @@ async def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
 
     The parse is pure (``domain.task_import``): bad rows are reported and
     skipped instead of aborting the file. Name collisions with existing or
-    in-flight runs are resolved to ``"<id> copy"`` before the confirmation, so
-    the dialog shows the names that will actually be created.
+    in-flight runs are resolved to ``"<id> copy"`` when the rows are shown, so
+    the picker names what will actually be created.
     """
     try:
         upload = getattr(event, "file", None)
@@ -407,20 +471,81 @@ async def _handle_tasks_upload(event: Any, dialog: Any, instance: str) -> None:
         ui.notify(f"Could not list the existing tasks: {exc}", type="negative")
         return
     planned = assign_names(parsed.tasks, taken)
+    rows = [
+        {
+            "id": str(index),
+            "name": name,
+            "prompt": _clip_prompt(task.prompt),
+        }
+        for index, (name, task) in enumerate(planned)
+    ]
+    tasks_area.clear()
+    actions_area.clear()
+    with tasks_area:
+        ui.label(f"{len(rows)} task(s) read. Choose which ones to import.").classes("text-body2 text-grey-7")
+        table = (
+            ui.table(
+                rows=rows,
+                columns=[
+                    {"name": "name", "label": "Task", "field": "name", "align": "left", "sortable": True},
+                    {
+                        "name": "prompt",
+                        "label": "Prompt",
+                        "field": "prompt",
+                        "align": "left",
+                        "sortable": False,
+                        "style": "max-width: 460px; white-space: normal; word-break: break-word",
+                    },
+                ],
+                row_key="id",
+                selection="multiple",
+                pagination={"rowsPerPage": 0},
+            )
+            .props("flat separator=none")
+            .classes("w-full uw-table")
+        )
+        # Default: everything. The operator unticks what should not be created.
+        table.selected = list(rows)
+        table.update()
+        if parsed.skipped:
+            ui.label("Skipped rows: " + "; ".join(parsed.skipped)).classes("text-caption text-orange-9")
+    with actions_area:
+        ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
+        ui.button(
+            "Import selected",
+            icon="upload",
+            on_click=lambda: _import_selected_tasks(dialog, table, planned, instance),
+        ).props("unelevated no-caps color=primary")
+
+
+def _clip_prompt(prompt: str, limit: int = 140) -> str:
+    """One-line preview of an imported task's prompt (pure)."""
+    text = " ".join((prompt or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _import_selected_tasks(dialog: Any, table: Any, planned: tuple[tuple[str, Any], ...], instance: str) -> None:
+    """Persist the tasks ticked in the import picker as prompt-only runs."""
+    chosen = {str(row.get("id")) for row in (table.selected or []) if isinstance(row, dict)}
+    selected = [pair for index, pair in enumerate(planned) if str(index) in chosen]
+    if not selected:
+        ui.notify("Select at least one task to import.", type="warning")
+        return
+    # Recompute the names against the CURRENT runs: a task created while the
+    # picker was open must not be overwritten.
+    try:
+        taken = [run.run_id for run in list_runs(instance)]
+        taken.extend(claim.run_id for claim in operation_gate.run_claims(instance))
+    except Exception as exc:  # noqa: BLE001 — refuse rather than overwrite a run
+        ui.notify(f"Could not list the existing tasks: {exc}", type="negative")
+        return
+    renamed = assign_names([task for _name, task in selected], taken)
+    result = _import_tasks(renamed, instance)
+    if result is _ABORT:
+        return
     dialog.close()
-    message = (
-        f"Import {len(planned)} task(s) as “Drafted”? No AI runs during import; you can prepare each one "
-        f"when you choose. Names: {', '.join(name for name, _task in planned)}."
-    )
-    if parsed.skipped:
-        message += " Skipped rows: " + "; ".join(parsed.skipped) + "."
-    _confirm_dialog(
-        "Import tasks",
-        message,
-        lambda: _import_tasks(planned, instance),
-        success_msg=f"Imported {len(planned)} task(s) as Drafted",
-        instance=instance,
-    )
+    ui.notify(f"Imported {len(renamed)} task(s) as Drafted", type="positive")
+    _broadcast_rows(instance)
 
 
 def _import_tasks(planned: tuple[tuple[str, Any], ...], instance: str) -> Any:

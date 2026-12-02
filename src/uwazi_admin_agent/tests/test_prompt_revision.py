@@ -12,11 +12,15 @@ from uwazi_admin_agent.domain.prompt_revision import (
     CORRECTION_HEADING,
     PREVIOUS_SCRIPT_HEADING,
     SCRIPT_CRASH_HEADING,
+    SCRIPT_REJECTED_HEADING,
     SuggestionCorrection,
     correction_request,
     correction_summary,
+    is_script_rejection,
     prompt_with_previous_script,
     property_line,
+    repair_request,
+    script_rejection_request,
     script_repair_request,
 )
 from uwazi_admin_agent.domain.suggestion import Suggestion
@@ -178,3 +182,46 @@ def test_script_repair_request_without_a_failed_script_skips_the_source_section(
 
     assert PREVIOUS_SCRIPT_HEADING not in request
     assert "NameError: y" in request
+
+
+REJECTION = (
+    "ScriptRejected: query_entities_full() would materialise the discovered set "
+    "(limit=10000, at most 500 may be held). Use for_each_entity(handle, template_name=..., "
+    "filters=...) — it streams one entity at a time."
+)
+
+
+def test_is_script_rejection_separates_the_gate_from_a_runtime_crash() -> None:
+    assert is_script_rejection(REJECTION)
+    assert is_script_rejection("  ScriptRejected: import statements are not allowed.")
+    assert not is_script_rejection("AttributeError: 'NoneType' object has no attribute 'get'")
+    assert not is_script_rejection("")
+
+
+def test_script_rejection_request_asks_for_a_rewrite_not_a_typo_patch() -> None:
+    request = script_rejection_request(
+        "Link Rec.states from rec text.",
+        "recs = query_entities_full('by_template', template_name='Rec', limit=10000)\n",
+        REJECTION,
+        plan_kind="changes",
+    )
+
+    assert request.startswith("Link Rec.states from rec text.")
+    assert SCRIPT_REJECTED_HEADING in request
+    assert "limit=10000" in request
+    # The gate's rule, stated as a rewrite: stream the scope, bound the lookup.
+    assert "for_each_entity" in request
+    assert "literal `limit` of at most 500" in request
+    assert "plan_kind='changes'" in request
+    # The crash request's "patch only the typo" instruction would hide the fix.
+    assert "Fix ONLY what this crash requires" not in request
+    assert PREVIOUS_SCRIPT_HEADING in request
+
+
+def test_repair_request_dispatches_by_failure_kind() -> None:
+    rejected = repair_request("Do the thing.", "x = 1\n", REJECTION, "changes")
+    crashed = repair_request("Do the thing.", "x = 1\n", "NameError: y", "changes")
+
+    assert SCRIPT_REJECTED_HEADING in rejected
+    assert SCRIPT_REJECTED_HEADING not in crashed
+    assert SCRIPT_CRASH_HEADING in crashed

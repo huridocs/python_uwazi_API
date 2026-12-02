@@ -118,9 +118,7 @@ class ValidationExcludingEntityApi(EntityApiPort):
         published: bool | None = None,
         start_from: int = 0,
     ) -> AgentEntitySearchResult:
-        result = await self._inner.search_entities_by_filter(
-            template_name, filters, language, limit, published, start_from
-        )
+        result = await self._inner.search_entities_by_filter(template_name, filters, language, limit, published, start_from)
         return drop_excluded(result, self._excluded)
 
     async def create_entities(self, entities: list[AgentEntityCreate], language: str) -> list[AgentEntityMutationResult]:

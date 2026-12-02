@@ -115,9 +115,7 @@ def page_text(segmentation: dict, page: int = 1) -> str:
     numbered = [p for p in paragraphs if isinstance(p, dict) and isinstance(p.get("page_number"), int)]
     if not numbered:
         return str(segmentation.get("text") or "").strip()
-    return "\n".join(
-        str(paragraph.get("text") or "") for paragraph in numbered if paragraph["page_number"] == page
-    ).strip()
+    return "\n".join(str(paragraph.get("text") or "") for paragraph in numbered if paragraph["page_number"] == page).strip()
 
 
 def format_segmentation(seg: Segmentation) -> str:

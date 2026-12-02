@@ -110,6 +110,7 @@ _READ_HELPERS: frozenset[str] = frozenset(
     }
 )
 
+
 def _called_name(node: ast.Call) -> str | None:
     """The bare name of a call (``f(...)`` -> ``"f"``), or None (pure)."""
     return node.func.id if isinstance(node.func, ast.Name) else None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -89,17 +90,19 @@ def get_run(url: str, run_id: str) -> RunDetail:
     )
 
 
-def export_tasks_csv(url: str) -> str:
-    """Every run of ONE instance as CSV text, prompts included.
+def export_tasks_csv(url: str, run_ids: Iterable[str] | None = None) -> str:
+    """Runs of ONE instance as CSV text, prompts included.
 
-    Reads each manifest once (the same store the table reads) so the export is
-    a snapshot taken at the click, not a live join: a run deleted mid-export
-    cannot produce a half row. An unreadable manifest is skipped, matching
+    ``run_ids`` narrows the file to the tasks the operator selected in the
+    export modal (in the order given); ``None`` exports every run. Reads each
+    manifest once (the same store the table reads) so the export is a snapshot
+    taken at the click, not a live join: a run deleted mid-export cannot
+    produce a half row. An unreadable manifest is skipped, matching
     :func:`list_runs`.
     """
     store = build_backup_store(url)
     rows: list[dict[str, Any]] = []
-    for run_id in store.list_runs():
+    for run_id in store.list_runs() if run_ids is None else run_ids:
         try:
             manifest = store.load_manifest(run_id)
         except FileNotFoundError:

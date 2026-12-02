@@ -75,6 +75,95 @@ class SuggestionCorrection(BaseModel):
 # before any review table existed.
 SCRIPT_CRASH_HEADING: str = "## Script crash to fix"
 
+# The heading used when the safety gate refused the SOURCE before it ran. The
+# repair has to restructure the rejected shape, not patch a traceback.
+SCRIPT_REJECTED_HEADING: str = "## Script rejected before it ran"
+
+
+def _previous_script_section(script: str, lead: str) -> str:
+    """The failed source block both repair requests append (pure)."""
+    script_text = (script or "").strip()
+    if not script_text:
+        return ""
+    return f"\n\n{PREVIOUS_SCRIPT_HEADING}\n{lead}\n\n```python\n{script_text}\n```"
+
+
+REJECTION_PREFIX: str = "ScriptRejected:"
+
+
+def is_script_rejection(error: str) -> bool:
+    """Whether a planning error is the safety gate's source REJECTION (pure).
+
+    The gate stops a script BEFORE ``exec``; its message starts with
+    ``ScriptRejected:``. That is different from a runtime crash: the plan may be
+    right and only the script's shape wrong (a materialised scope, an import,
+    a dunder). The repair request has to say so, or the authoring model patches
+    a typo it will never find instead of restructuring the script.
+    """
+    return (error or "").strip().startswith(REJECTION_PREFIX)
+
+
+def script_rejection_request(prompt: str, script: str, rejection: str, plan_kind: str | None = None) -> str:
+    """The creation flow's repair request for a script the safety gate REJECTED (pure).
+
+    The crash request tells the model to "fix ONLY what this crash requires"
+    and cites helper typos. That is the wrong instruction for a gate rejection:
+    the offending call must be REPLACED, not patched. In particular, a script
+    that discovers entities with ``query_entities_full`` and materialises them
+    has to move the main pass to ``for_each_entity``; a generic crash framing
+    left that call in place and the second pass was rejected for the same
+    reason.
+    """
+    prompt_text = (prompt or "").strip()
+    refused = (rejection or "").strip()
+    kind_text = f"plan_kind='{plan_kind}'" if (plan_kind or "").strip() else "the same plan_kind it declared"
+    materialisation = "materiali" in refused or "query_entities" in refused
+    if materialisation:
+        guidance = (
+            "This is not a typo: the gate enforces the script's memory contract. A script that "
+            "discovers entities with `query_entities` / `query_entities_full` and then holds or reads "
+            "them in Python grows with the instance, so it is refused. A task whose scope is the "
+            "instance's entities MUST walk them with the streaming tool:\n\n"
+            "    def handle(entity, read):\n"
+            "        # entity: {shared_id, title, template_name, language, metadata}\n"
+            "        # read:   page(n=1) / segmentation() / files() / file_bytes(name) / url_text()\n"
+            "        ...\n"
+            '        return {"metadata": {...}, "context": ...}  # or {"skip": reason}\n\n'
+            '    summary = for_each_entity(handle, template_name="...", filters=[...])\n\n'
+            "`query_entities_full` is only for a SMALL reference lookup: it must carry a literal "
+            "`limit` of at most 500, and a missing or dynamic limit is refused as well."
+        )
+    else:
+        guidance = (
+            "This is not a typo: the gate refuses the construct the rejection names before running "
+            "anything, so that construct must be removed or replaced — not patched around."
+        )
+    request = (
+        f"{prompt_text}\n\n"
+        f"{SCRIPT_REJECTED_HEADING}\n"
+        "The script you generated was REJECTED by the safety gate BEFORE the planning pass ran it, "
+        "so the run was not created. Here is the exact rejection:\n\n"
+        f"{refused}\n\n"
+        f"{guidance} "
+        "Output the CORRECTED FULL script, keeping every other behavior and "
+        f"{kind_text}; change only the shape the rejection names."
+    )
+    return request + _previous_script_section(
+        script,
+        "This is the rejected script. Restructure the part the rejection names; keep the rest.",
+    )
+
+
+def repair_request(prompt: str, script: str, error: str, plan_kind: str | None = None) -> str:
+    """The repair request for a failed plan pass, chosen by failure kind (pure).
+
+    A source REJECTION is a shape violation ("replace the materialised scope"),
+    not a runtime crash ("fix the typo"), so the two get different instructions.
+    """
+    if is_script_rejection(error):
+        return script_rejection_request(prompt, script, error, plan_kind)
+    return script_repair_request(prompt, script, error, plan_kind)
+
 
 def script_repair_request(prompt: str, script: str, error: str, plan_kind: str | None = None) -> str:
     """The creation flow's ONE self-repair round (pure).
@@ -264,13 +353,17 @@ __all__ = [
     "CORRECTION_HEADING",
     "PREVIOUS_SCRIPT_HEADING",
     "SCRIPT_CRASH_HEADING",
+    "SCRIPT_REJECTED_HEADING",
     "SuggestionCorrection",
     "combined_correction_request",
     "correction_key",
     "correction_request",
     "correction_summary",
+    "is_script_rejection",
     "merge_corrections",
     "property_line",
     "prompt_with_previous_script",
+    "repair_request",
+    "script_rejection_request",
     "script_repair_request",
 ]
