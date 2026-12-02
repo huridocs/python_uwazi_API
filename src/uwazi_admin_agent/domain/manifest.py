@@ -103,6 +103,14 @@ class MigrationManifest(BaseModel):
 
     run_id: str = Field(description="Unique run identifier.")
     created_at: datetime = Field(description="When the run was created.")
+    created_by: str | None = Field(
+        default=None,
+        description=(
+            "The operator (Uwazi username) who created the task: the account that generated it, or "
+            "the account that imported it (never the imported file's author). None for runs created "
+            "before this field existed."
+        ),
+    )
     prompt: str = Field(description="The operator's natural-language request that originated the run.")
     validated_prompt: str | None = Field(
         default=None,

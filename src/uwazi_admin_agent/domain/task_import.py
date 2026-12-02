@@ -42,17 +42,20 @@ def imported_manifest(
     *,
     created_at: datetime | None = None,
     snapshot_dir: str | None = None,
+    created_by: str | None = None,
 ) -> MigrationManifest:
     """Build the prompt-only manifest for one imported task (pure).
 
     ``script`` is empty and the status is ``NOT_PLANNED``: importing must not
     spend AI. Planning later replaces this manifest through the normal
-    generation path.
+    generation path. ``created_by`` is the IMPORTING operator, not whoever
+    authored the CSV row.
     """
     name = validate_run_name(name)
     return MigrationManifest(
         run_id=name,
         created_at=created_at or datetime.now(timezone.utc),
+        created_by=created_by,
         prompt=task.prompt,
         validated_prompt=task.validated_prompt,
         script="",

@@ -40,6 +40,7 @@ class RunSummary:
     created: int
     rewired: int
     error: str | None
+    created_by: str | None = None
 
 
 @dataclass(frozen=True)

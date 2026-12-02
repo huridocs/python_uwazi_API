@@ -45,6 +45,7 @@ def _summary_to_row(run: RunSummary, instance: str) -> dict[str, Any]:
     return {
         "id": run.run_id,
         "name": run.run_id,
+        "created_by": run.created_by or "—",
         "status": status_value,
         "status_label": _status_label(status_value),
         # The live work stage ("Running the extraction benchmark…"). Only an
@@ -71,11 +72,12 @@ def _timestamp(value: datetime) -> float:
     return value.timestamp()
 
 
-def _creating_to_row(name: str, stage: str = "") -> dict[str, Any]:
+def _creating_to_row(name: str, stage: str = "", created_by: str = "") -> dict[str, Any]:
     """A placeholder row for a run whose generation is in flight."""
     return {
         "id": name,
         "name": name,
+        "created_by": created_by or "—",
         "status": "creating",
         "status_label": "Creating",
         "stage": stage,
@@ -110,7 +112,7 @@ def _run_rows(instance: str | None = None) -> list[dict[str, Any]]:
     # Merge in runs whose generation is still in flight (not yet persisted).
     for claim in operation_gate.run_claims(instance):
         if claim.kind == "creating" and claim.run_id not in persisted_ids:
-            rows.append(_creating_to_row(claim.run_id, claim.note))
+            rows.append(_creating_to_row(claim.run_id, claim.note, claim.user))
     return rows
 
 

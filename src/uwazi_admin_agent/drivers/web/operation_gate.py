@@ -62,6 +62,12 @@ class RunClaim:
     """Operator-facing stage of the claimed work ('LLM is writing the script…',
     'running the benchmark…'). Shown beside the task's status badge so a long
     generation reports what it is doing instead of a bare spinner."""
+    user: str = ""
+    """The operator who took the claim ('' when the caller did not supply one).
+
+    Only used to label a run's transient "Creating" row in the tasks table: the
+    row exists before a manifest does, so its creator cannot come from the
+    manifest yet."""
 
 
 # The gated kinds, with the operator-facing words each one is shown as. Only
@@ -283,12 +289,13 @@ _CLAIM_LOCK = threading.Lock()
 _CLAIMS: dict[str, dict[str, RunClaim]] = {}
 
 
-def try_claim_run(instance: str, run_id: str, kind: str) -> bool:
+def try_claim_run(instance: str, run_id: str, kind: str, user: str = "") -> bool:
     """Claim exclusive local work on ONE run of an instance (False when taken).
 
     The claim is independent of the instance write gate: it only prevents two
     operations from mutating the SAME run's folder/table at once. Different runs
-    of the same instance stay independent.
+    of the same instance stay independent. ``user`` labels the transient
+    "Creating" row the tasks table shows before the run's manifest exists.
     """
     key = _key(instance)
     if not key or not run_id:
@@ -302,6 +309,7 @@ def try_claim_run(instance: str, run_id: str, kind: str) -> bool:
             run_id=run_id,
             kind=kind,
             started_at=datetime.now(timezone.utc),
+            user=user,
         )
     return True
 

@@ -1043,7 +1043,7 @@ def _start_generation(
     before its destructive ``delete_run``); re-claiming here would fail and
     abort generation after the run was already deleted.
     """
-    if not claimed and not operation_gate.try_claim_run(instance, name, "creating"):
+    if not claimed and not operation_gate.try_claim_run(instance, name, "creating", user):
         ui.notify(_busy_run_text(instance, name), type="warning", multi_line=True)
         return
     _broadcast_rows(instance)

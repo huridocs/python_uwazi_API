@@ -33,6 +33,7 @@ def test_import_writes_not_planned_manifests_and_prompt_yaml(tmp_path) -> None:
             ("first", ImportedTask("first", "do the first thing", "clarified first")),
             ("second", ImportedTask("second", "do the second thing")),
         ],
+        created_by="importer",
         paths=paths,
         store=store,
     )
@@ -46,6 +47,7 @@ def test_import_writes_not_planned_manifests_and_prompt_yaml(tmp_path) -> None:
     assert first.prompt == "do the first thing"
     assert first.validated_prompt == "clarified first"
     assert first.snapshot_dir == str(paths.runs_path / "first")
+    assert first.created_by == "importer"
 
     assert (paths.prompts_path / "first.yaml").is_file()
     assert (paths.runs_path / "first" / "first.yaml").is_file()

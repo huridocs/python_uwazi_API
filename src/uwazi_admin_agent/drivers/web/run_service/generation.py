@@ -221,6 +221,7 @@ async def _create_and_generate(
     # before calling here, so it is unaffected. The ONE exception is a prompt-only
     # imported task: planning it replaces ``NOT_PLANNED`` in place, and the
     # stored prompt is the source of truth (never a caller's copy).
+    created_by: str | None = user
     existing = _paths(url).runs_path / name / "manifest.json"
     if existing.exists():
         try:
@@ -231,6 +232,9 @@ async def _create_and_generate(
             raise GenerateError(f"A run named {name!r} already exists — pick another name.")
         prompt = pending.prompt
         validated_prompt = pending.validated_prompt
+        # Planning an existing (e.g. imported) task does not make the planner its
+        # creator: carry the recorded author forward (None for legacy runs).
+        created_by = pending.created_by
     # The holdout is resolved and frozen BEFORE the generation turn: sampling
     # reads the instance once, and from the moment the set exists every
     # authoring read through build_runtime excludes those entities. AFTER the
@@ -308,6 +312,7 @@ async def _create_and_generate(
         manifest = MigrationManifest(
             run_id=name,
             created_at=datetime.now(timezone.utc),
+            created_by=created_by,
             prompt=prompt,
             validated_prompt=validated_prompt,
             script="",
@@ -327,6 +332,7 @@ async def _create_and_generate(
     manifest = MigrationManifest(
         run_id=name,
         created_at=datetime.now(timezone.utc),
+        created_by=created_by,
         prompt=prompt,
         validated_prompt=validated_prompt,
         script=script.python_code,

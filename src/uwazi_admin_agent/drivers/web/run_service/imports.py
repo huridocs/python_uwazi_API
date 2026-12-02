@@ -28,10 +28,15 @@ def create_not_planned_tasks(
     url: str,
     planned: Iterable[tuple[str, ImportedTask]],
     *,
+    created_by: str = "",
     paths: InstancePaths | None = None,
     store: BackupStorePort | None = None,
 ) -> tuple[str, ...]:
     """Write imported task manifests + prompt YAMLs; never generate.
+
+    ``created_by`` is the IMPORTING operator's username: an import attributes
+    the task to whoever ran it, never to the (unknown, possibly different)
+    author of the exported CSV row.
 
     ``paths``/``store`` are injectable so the filesystem seam can be exercised
     with real objects and a temporary root. Collisions are refused before any
@@ -67,6 +72,7 @@ def create_not_planned_tasks(
                 task,
                 created_at=created_at,
                 snapshot_dir=str(run_path),
+                created_by=created_by or None,
             ),
         )
         created.append(name)

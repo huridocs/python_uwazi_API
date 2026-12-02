@@ -58,6 +58,7 @@ def list_runs(url: str) -> list[RunSummary]:
                 created=created,
                 rewired=rewired,
                 error=manifest.error,
+                created_by=manifest.created_by,
             )
         )
     return summaries

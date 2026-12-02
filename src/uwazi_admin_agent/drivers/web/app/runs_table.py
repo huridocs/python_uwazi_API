@@ -30,6 +30,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
 from uwazi_admin_agent.drivers.web.session import (
     credentials_for_instance,
     page_instance_url,
+    session_user,
 )
 from uwazi_admin_agent.drivers.web.task_dialogs import modal_header
 
@@ -75,6 +76,14 @@ def _columns() -> list[dict[str, Any]]:
         # ``field`` is the numeric epoch so a header click orders chronologically
         # rather than lexically; the slot below prints the human timestamp.
         {"name": "created", "label": "Created", "field": "created_ts", "align": "left", "sortable": True},
+        {
+            "name": "created_by",
+            "label": "Created by",
+            "field": "created_by",
+            "align": "left",
+            "sortable": True,
+            "style": "max-width: 160px; white-space: normal; word-break: break-word",
+        },
         {"name": "last_executed", "label": "Last execution", "field": "last_executed", "align": "left", "sortable": True},
         {"name": "modified", "label": "Modified", "field": "modified", "align": "right", "sortable": True},
         {"name": "deleted", "label": "Deleted", "field": "deleted", "align": "right", "sortable": True},
@@ -230,7 +239,7 @@ def _rowmenu_retry(run_id: str) -> None:
     # Claim the run BEFORE the destructive delete: another operation on the
     # SAME run aborts the retry with no folder removed. Generation itself does
     # not take the Uwazi write gate: it does not change Uwazi.
-    if not operation_gate.try_claim_run(instance, run_id, "creating"):
+    if not operation_gate.try_claim_run(instance, run_id, "creating", session_user()):
         ui.notify(_busy_run_text(instance, run_id), type="warning")
         return
     try:
@@ -555,7 +564,7 @@ def _import_tasks(planned: tuple[tuple[str, Any], ...], instance: str) -> Any:
     if _session_ended(instance):
         return _ABORT
     try:
-        create_not_planned_tasks(instance, planned)
+        create_not_planned_tasks(instance, planned, created_by=session_user())
     except Exception as exc:  # noqa: BLE001 — surface the failure, keep the table consistent
         logger.exception("task import failed")
         ui.notify(f"Import failed: {exc}", type="negative", multi_line=True)
