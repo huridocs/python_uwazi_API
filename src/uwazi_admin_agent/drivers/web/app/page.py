@@ -63,6 +63,26 @@ def _build_page() -> None:
 
     ui.timer(5.0, _refresh_rows_client)
 
+    # Row clicks open the task's review page (``runs_table._on_row_click``).
+    # Quasar's ``rowClick`` fires for EVERY click inside a row, so a capture
+    # listener tags clicks on controls BEFORE the row sees them: the checkbox
+    # keeps selecting, the action buttons keep running, and no navigation is
+    # emitted for either. The tag is a plain own property, so NiceGUI's event
+    # serializer carries it to the server with the rowClick payload.
+    ui.add_body_html(
+        """
+        <script>
+        document.addEventListener('click', function(event) {
+          const target = event.target;
+          if (!target || !target.closest) return;
+          if (target.closest('.q-checkbox, .q-btn, .q-menu, .q-item, a, button, input, textarea, select, label')) {
+            event.__ompControlClick = true;
+          }
+        }, true);
+        </script>
+        """
+    )
+
     # Prevent the browser back button from navigating away when a dialog is open.
     # Push a sentinel state on page load; when back is pressed while a dialog is
     # open, re-push the state and close the dialog instead of leaving the page.

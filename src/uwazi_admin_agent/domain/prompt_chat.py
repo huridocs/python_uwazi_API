@@ -350,10 +350,32 @@ def build_final_prompt_from_chat(messages: list[ChatMessage]) -> str:
     return "\n\n".join(parts)
 
 
+def append_operator_note(original: str, validated: str | None, note: str, stamp: str = "") -> str:
+    """Fold one pre-run remark into the prompt as a chat turn (pure).
+
+    "Prepare task" lets the operator add a note BEFORE the generation runs.
+    The note is stored exactly like a request typed in the prompt chat: as one
+    ``OPERATOR`` message after the run's existing history (the original prompt,
+    its clarifications and any prior conversation), rendered by
+    :func:`build_final_prompt_from_chat`. A re-opened prompt chat therefore
+    shows it as a normal "Prompt" bubble instead of burying it in the script.
+
+    An empty/blank note returns the prompt unchanged (``validated`` when it
+    exists), so preparing without a remark keeps the previous behavior.
+    """
+    text = (note or "").strip()
+    if not text:
+        return validated or original
+    _, history = reconstruct_chat(original, validated or "")
+    history.append(ChatMessage(role=ChatRole.OPERATOR, text=text, stamp=stamp))
+    return build_final_prompt_from_chat(history)
+
+
 __all__ = [
     "ChatMessage",
     "ChatPromptStatus",
     "ChatRole",
+    "append_operator_note",
     "apply_compaction",
     "build_chat_history",
     "build_compaction_input",

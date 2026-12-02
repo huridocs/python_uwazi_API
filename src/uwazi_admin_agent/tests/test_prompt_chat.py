@@ -13,6 +13,7 @@ from uwazi_admin_agent.domain.prompt_chat import (
     ChatMessage,
     ChatPromptStatus,
     ChatRole,
+    append_operator_note,
     build_chat_history,
     build_final_prompt_from_chat,
     mark_prompts_applied,
@@ -359,3 +360,32 @@ def test_reopened_chat_shows_the_recorded_understanding_beside_each_prompt() -> 
     assert [label for label, *_rest in bubbles] == ["Base prompt", "Prompt", "Understanding"]
     assert bubbles[2][1] == "Understood: one update per entity, not an info row."
     assert bubbles[2][3] is ChatPromptStatus.APPLIED
+
+
+def test_prepare_task_remark_is_stored_as_a_chat_turn() -> None:
+    """A pre-run remark joins the conversation exactly like a typed request."""
+    validated = append_operator_note(ORIGINAL, None, "Keep the original casing.", stamp="2026-12-02T10:00")
+
+    assert validated.startswith(ORIGINAL)
+    assert "Conversation:" in validated
+    assert "## Operator" in validated
+    assert "Keep the original casing." in validated
+
+    baseline, history = reconstruct_chat(ORIGINAL, validated)
+    assert baseline == ORIGINAL
+    assert [message.text for message in history if message.role is ChatRole.OPERATOR] == ["Keep the original casing."]
+
+
+def test_prepare_task_remark_continues_an_existing_conversation() -> None:
+    """Preparing the same draft twice keeps the earlier turns and appends the new note."""
+    first = append_operator_note(ORIGINAL, None, "one update per entity")
+    second = append_operator_note(ORIGINAL, first, "and keep the casing")
+
+    _, history = reconstruct_chat(ORIGINAL, second)
+    operator_texts = [message.text for message in history if message.role is ChatRole.OPERATOR]
+    assert operator_texts == ["one update per entity", "and keep the casing"]
+
+
+def test_blank_prepare_task_remark_keeps_the_existing_prompt() -> None:
+    assert append_operator_note(ORIGINAL, None, "   ") == ORIGINAL
+    assert append_operator_note(ORIGINAL, "validated text", "") == "validated text"

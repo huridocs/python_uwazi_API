@@ -321,6 +321,25 @@ def selection_count(*, all_selected: bool, total: int, page_selected: int, exclu
     return page_selected
 
 
+def range_between(keys: list[Any], anchor: Any, target: Any) -> list[Any] | None:
+    """The inclusive run of ``keys`` between two clicks, in display order (pure).
+
+    Shift-click range selection: ``anchor`` is the item last clicked WITHOUT
+    shift, ``target`` the one clicked with shift. Returns ``None`` when either
+    is absent (the table reloaded under the click, or a page changed), so the
+    caller can fall back to a plain single toggle instead of selecting a wrong
+    stretch of rows.
+    """
+    try:
+        start = keys.index(anchor)
+        end = keys.index(target)
+    except ValueError:
+        return None
+    if start > end:
+        start, end = end, start
+    return list(keys[start : end + 1])
+
+
 def rows_excluding_keys(rows: list[Any], excluded: set[str]) -> list[dict[str, Any]]:
     """The page rows whose ``row_key`` is not excluded from a whole-result selection (pure)."""
     return [row for row in rows if isinstance(row, dict) and str(row.get("row_key")) not in excluded]

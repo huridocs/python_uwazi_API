@@ -107,7 +107,20 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                     ui.label(instance_url).classes("uw-instance-url")
                     if user:
                         ui.label(f"as {user}").classes("uw-instance-user")
-            error_label = ui.label().classes("uw-auth-error q-mt-sm")
+            message_label = ui.label().classes("uw-auth-error q-mt-sm")
+
+            def _set_message(text: str, *, error: bool = False) -> None:
+                """Write the inline message, colouring only real failures red.
+
+                The 2FA step's "enter the code" line is an instruction, not a
+                failed login: painting it with the error colour made the form
+                look broken while it was simply waiting for the second factor.
+                """
+                message_label.set_text(text)
+                if error:
+                    message_label.classes(remove="uw-auth-info", add="uw-auth-error")
+                else:
+                    message_label.classes(remove="uw-auth-error", add="uw-auth-info")
 
             # The username field is shown only when the link did not name the
             # account; the instance is decided by the URL's path prefix, never
@@ -140,7 +153,7 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                 if user_input is not None:
                     user_input.set_enabled(True)
                 password_input.set_enabled(True)
-                error_label.set_text("")
+                _set_message("")
 
             def _record_failure(account: str, *, invalid_code: bool) -> None:
                 failures = GUARD.record_failure(instance_url, account)
@@ -152,11 +165,11 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                     invalid_code,
                 )
                 if GUARD.is_blocked(instance_url, account):
-                    error_label.set_text(blocked_message(account))
+                    _set_message(blocked_message(account), error=True)
                 elif invalid_code:
-                    error_label.set_text(f"Invalid or expired verification code. {failures} failed attempts.")
+                    _set_message(f"Invalid or expired verification code. {failures} failed attempts.", error=True)
                 else:
-                    error_label.set_text(f"Login failed. {failures} failed attempts.")
+                    _set_message(f"Login failed. {failures} failed attempts.", error=True)
 
             def _attempt(account: str, password: str, token: str | None) -> None:
                 try:
@@ -175,7 +188,7 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                     token_input.set_visibility(True)
                     back_button.set_visibility(True)
                     submit_button.set_text("Verify")
-                    error_label.set_text("Enter the 6-digit code from your authenticator app.")
+                    _set_message("Enter the 6-digit code from your authenticator app.")
                     token_input.run_method("focus")
                     return
                 except TwoFactorTokenInvalidError:
@@ -191,7 +204,7 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                     _record_failure(account, invalid_code=False)
                     return
                 except Exception as exc:  # noqa: BLE001 — surface every validation failure
-                    error_label.set_text(f"Login failed: {exc}")
+                    _set_message(f"Login failed: {exc}", error=True)
                     return
                 # A successful login clears the account's failure count.
                 GUARD.record_success(instance_url, account)
@@ -210,11 +223,11 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                     # travels this time (and is never stored anywhere).
                     account, password = pending["user"], pending["password"]
                     if GUARD.is_blocked(instance_url, account):
-                        error_label.set_text(blocked_message(account))
+                        _set_message(blocked_message(account), error=True)
                         return
                     token = "".join(ch for ch in (token_input.value or "") if ch.isdigit())[:6]
                     if len(token) != 6:
-                        error_label.set_text("Enter the 6-digit code from your authenticator app.")
+                        _set_message("Enter the 6-digit code from your authenticator app.")
                         return
                     _attempt(account, password, token)
                     return
@@ -226,12 +239,12 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                 account = (user or typed_user).strip()
                 password = (password_input.value or "") if password_input is not None else ""
                 if not has_credentials(account, password):
-                    error_label.set_text(MISSING_CREDENTIALS_MESSAGE)
+                    _set_message(MISSING_CREDENTIALS_MESSAGE, error=True)
                     return
                 # A locked account is refused WITHOUT contacting the instance:
                 # the block must stop the login attempts, not merely hide them.
                 if GUARD.is_blocked(instance_url, account):
-                    error_label.set_text(blocked_message(account))
+                    _set_message(blocked_message(account), error=True)
                     return
                 _attempt(account, password, None)
 

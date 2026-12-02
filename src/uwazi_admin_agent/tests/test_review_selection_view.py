@@ -14,6 +14,7 @@ from __future__ import annotations
 from uwazi_admin_agent.domain.suggestion import entity_language_key
 from uwazi_admin_agent.drivers.web.review_view import (
     prune_selection,
+    range_between,
     rows_excluding_keys,
     run_button_label,
     select_all_label,
@@ -150,3 +151,18 @@ def test_a_whole_result_selection_splits_its_applied_ids_out_of_run() -> None:
 
     assert [ref[0] for ref in _checked_flags(state, "run")] == [11]
     assert [ref[0] for ref in _checked_flags(state, "revert")] == [11, 12]
+
+
+def test_range_between_covers_every_key_in_both_directions() -> None:
+    """Shift-click selects the inclusive run of checkboxes, downward or upward."""
+    keys = ["a", "b", "c", "d", "e"]
+
+    assert range_between(keys, "b", "d") == ["b", "c", "d"]
+    assert range_between(keys, "d", "b") == ["b", "c", "d"]
+    assert range_between(keys, "c", "c") == ["c"]
+
+
+def test_range_between_returns_none_when_a_key_left_the_table() -> None:
+    """A reload/refresh that dropped the anchor must not select a wrong stretch."""
+    assert range_between(["a", "b"], "a", "z") is None
+    assert range_between(["a", "b"], "z", "b") is None

@@ -170,6 +170,17 @@ body { overflow-x: hidden; }
 .q-field__label { color: var(--uw-ink-tertiary) !important; font-size: 13px; }
 .q-field--dense .q-field__control, .q-field--dense .q-field__marginal { min-height: 36px; }
 .q-field__bottom { color: var(--uw-ink-muted); }
+/* The Prepare task prompt takes ALL the dialog's spare height and no more:
+   flex-grow makes it fill the card's column, and the inner Quasar control is
+   stretched so the native textarea covers that height (its default auto
+   height left a small box under the new, taller modal). No resize handle:
+   the size is decided by the dialog, not by dragging. */
+.uw-prepare-prompt { flex: 1 1 auto; min-height: 160px; }
+.uw-prepare-prompt .q-field__inner,
+.uw-prepare-prompt .q-field__control,
+.uw-prepare-prompt .q-field__control-container,
+.uw-prepare-prompt .q-field__native { height: 100%; }
+.uw-prepare-prompt .q-field__native { resize: none; overflow-y: auto; }
 .q-field--error .q-field__control:before, .q-field--error .q-field__control:after {
   border-color: var(--uw-emphasis) !important;
 }
@@ -508,6 +519,9 @@ body { overflow-x: hidden; }
 .uw-instance-url { font-size: 13px; font-weight: 600; color: var(--uw-ink); overflow-wrap: anywhere; }
 .uw-instance-user { font-size: 11px; color: var(--uw-ink-tertiary); }
 .uw-auth-error { color: var(--uw-emphasis); font-size: 13px; min-height: 20px; }
+/* An instruction the form is waiting on (the 2FA code step): same slot as the
+   error line, but a neutral colour so it does not read as a failure. */
+.uw-auth-info { color: var(--uw-ink-tertiary); font-size: 13px; min-height: 20px; }
 
 /* --- wizard and guided form ---------------------------------------------- */
 .uw-wizard {

@@ -58,6 +58,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     language_filter_options,
     performance_visible,
     property_filter_options,
+    range_between,
     review_sort_pagination,
     run_button_label,
     run_confirmation,
@@ -363,7 +364,9 @@ def _change_table(state: dict[str, Any]) -> None:
                         :disable="!props.row.has_selectable || props.row.read_only"
                         :title="props.row.rerun_blocked ? props.row.rerun_blocked_reason
                                 : (props.row.has_selectable ? '' : 'Nothing to run or revert on this operation')"
-                        @update:model-value="v => $parent.$emit('toggle_row', props.row.row_key, v)" />
+                        @update:model-value="v => $parent.$emit('toggle_row', props.row.row_key, v)"
+                        @click="e => $parent.$emit(
+                          'row_checkbox_click', props.row.row_key, !props.selected, e && e.shiftKey)" />
           </q-td>
           <q-td key="expand" :props="props" class="text-center">
             <q-btn v-if="props.row.has_subs" dense flat round size="sm"
@@ -484,8 +487,10 @@ def _change_table(state: dict[str, Any]) -> None:
                 <div class="sub-item-head">
                   <q-checkbox v-if="c.selectable" dense class="sub-check" :model-value="c.checked"
                               :disable="props.row.read_only"
-                              @update:model-value="v => { c.checked = v; $parent.$emit(
-                                'toggle_sub', props.row.row_key, c.id, v) }" />
+                              @update:model-value="v => $parent.$emit(
+                                'toggle_sub', props.row.row_key, c.id, v)"
+                              @click="e => $parent.$emit(
+                                'sub_checkbox_click', props.row.row_key, c.id, !c.checked, e && e.shiftKey)" />
                   <q-icon v-else-if="!c.is_info" name="lock" size="14px" color="grey-5">
                     <q-tooltip>{{ c.note || 'Not independently runnable' }}</q-tooltip>
                   </q-icon>
@@ -571,6 +576,8 @@ def _change_table(state: dict[str, Any]) -> None:
     table.on("open_entity", lambda e: _open_entity_row(state, _row_of(e)))
     table.on("toggle_row", lambda e: _toggle_row(state, getattr(e, "args", None)))
     table.on("toggle_sub", lambda e: _toggle_sub(state, getattr(e, "args", None)))
+    table.on("row_checkbox_click", lambda e: _row_checkbox_clicked(state, getattr(e, "args", None)))
+    table.on("sub_checkbox_click", lambda e: _sub_checkbox_clicked(state, getattr(e, "args", None)))
     table.on("run_sub", lambda e: _run_sub_clicked(state, getattr(e, "args", None)))
     table.on("discard_sub", lambda e: _discard_sub_clicked(state, getattr(e, "args", None)))
     table.on("restore_sub", lambda e: _restore_sub_clicked(state, getattr(e, "args", None)))
@@ -2639,6 +2646,100 @@ def _toggle_sub(state: dict[str, Any], args: Any) -> None:
     if sub is None or not sub.get("selectable"):
         return
     _apply_checked(state, [int(sub_id)], bool(checked))
+    _sync_selection(state)
+
+
+def _row_has_actionable_subs(row: Any) -> bool:
+    """Whether an operation row has a part a tick may address (pure over a row)."""
+    if not isinstance(row, dict) or row.get("is_display_only") or row.get("is_info"):
+        return False
+    return any(
+        isinstance(sub, dict) and (sub.get("runnable") or sub.get("revert_selectable")) for sub in row.get("subs") or []
+    )
+
+
+def _row_checkbox_clicked(state: dict[str, Any], args: Any) -> None:
+    """Keep the shift-range anchor for row checkboxes, or apply a range.
+
+    ``args`` is ``[row_key, checked, shift]``. A plain click only remembers its
+    row (the checkbox's own ``toggle_row`` does the actual tick); a shift click
+    ticks every actionable row between the anchor and itself, inclusive, with
+    the same checked state the clicked box is taking. Without a valid anchor
+    (first click of the page, or a reload) it degrades to that single toggle.
+    """
+    if not isinstance(args, list) or len(args) != 3:
+        return
+    row_key, checked, shift = args
+    if not shift:
+        state["_last_row_click"] = row_key
+        return
+    anchor = state.get("_last_row_click")
+    table = state.get("_table")
+    state["_last_row_click"] = row_key
+    if anchor is None or table is None or table.is_deleted:
+        return
+    keys = [str(row.get("row_key")) for row in table.rows or [] if _row_has_actionable_subs(row)]
+    ordered = range_between(keys, str(anchor), str(row_key))
+    if not ordered:
+        return
+    for key in ordered:
+        row = _row_of_key(state, key)
+        if row is not None:
+            _set_children_checked(state, row, bool(checked))
+    _sync_selection(state)
+
+
+def _visible_sub_keys(state: dict[str, Any]) -> list[tuple[str, int]]:
+    """The suboperation checkboxes the table currently renders, in display order.
+
+    Only expanded operations render their part list, so a shift range must not
+    silently include collapsed rows the operator cannot see.
+    """
+    table = state.get("_table")
+    if table is None or table.is_deleted:
+        return []
+    expanded = state.get("_expanded") or set()
+    keys: list[tuple[str, int]] = []
+    for row in table.rows or []:
+        if not isinstance(row, dict) or str(row.get("row_key")) not in expanded:
+            continue
+        for sub in row.get("subs") or []:
+            if isinstance(sub, dict) and sub.get("selectable") and isinstance(sub.get("id"), int):
+                keys.append((str(row.get("row_key")), int(sub["id"])))
+    return keys
+
+
+def _sub_checkbox_clicked(state: dict[str, Any], args: Any) -> None:
+    """Keep the shift-range anchor for part checkboxes, or apply a range.
+
+    ``args`` is ``[row_key, sub_id, checked, shift]``. The range follows the
+    visible order of expanded operations, so shift-clicking a second part ticks
+    every part between the two anchors (and only those the operator can see).
+    """
+    if not isinstance(args, list) or len(args) != 4:
+        return
+    row_key, sub_id, checked, shift = args
+    key = (str(row_key), int(sub_id))
+    if not shift:
+        state["_last_sub_click"] = key
+        return
+    anchor = state.get("_last_sub_click")
+    state["_last_sub_click"] = key
+    if anchor is None:
+        return
+    ordered = range_between(_visible_sub_keys(state), anchor, key)
+    if not ordered:
+        return
+    for parent_key, part_id in ordered:
+        row = _row_of_key(state, parent_key)
+        if row is None or row.get("read_only"):
+            continue
+        sub = next(
+            (one for one in (row.get("subs") or []) if isinstance(one, dict) and one.get("id") == part_id),
+            None,
+        )
+        if sub is not None and sub.get("selectable"):
+            _apply_checked(state, [part_id], bool(checked))
     _sync_selection(state)
 
 

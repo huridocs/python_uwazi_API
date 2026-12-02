@@ -9,6 +9,7 @@ from loguru import logger
 from nicegui import app, context, ui
 
 from uwazi_admin_agent.domain.manifest import RunStatus
+from uwazi_admin_agent.domain.prompt_chat import append_operator_note
 from uwazi_admin_agent.domain.task_import import assign_names, parse_tasks_csv
 from uwazi_admin_agent.drivers.web import operation_gate
 
@@ -161,6 +162,7 @@ def _build_runs_table() -> ui.table:
 
     table.on_select(_on_select)
     table.on("review", _on_review)
+    table.on("rowClick", _on_row_click)
     table.on("plan", _on_plan)
     table.on("rowmenu", _on_rowmenu)
     table.on("errors", _on_errors)
@@ -587,33 +589,46 @@ def _plan_task_dialog(run_id: str) -> None:
         ui.notify("This task is no longer a draft", type="info")
         return
     with context.client.layout:
-        with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl uw-dialog"):
+        with (
+            ui.dialog() as dialog,
+            ui.card().classes("w-full max-w-2xl uw-dialog").style("height: 80dvh; max-height: 900px"),
+        ):
             dialog.props("persistent")
             modal_header(dialog, f"Prepare task — {run_id}")
             ui.label(
                 "This uses the AI to prepare the task: it writes the script and builds the review table. "
                 "It does not change Uwazi."
             ).classes("text-body2 text-grey-7")
-            ui.textarea(value=detail.prompt).props("readonly outlined").classes("w-full").style(
-                "min-height: 140px; max-height: 280px"
+            ui.textarea(value=detail.prompt).props("readonly outlined").classes("w-full uw-prepare-prompt")
+            remarks_input = (
+                ui.textarea(
+                    "Remarks (optional)",
+                    placeholder="Add a note or remark for the AI before the task runs…",
+                )
+                .props("outlined autogrow input-style='min-height: 100px;'")
+                .classes("w-full q-mt-md")
             )
-            with ui.row().classes("uw-dialog-footer"):
+            ui.label(
+                "The remark is stored as another prompt-chat turn: it shows up in the prompt conversation "
+                "and the generated task is prepared with it."
+            ).classes("text-caption text-grey-7")
+            with ui.row().classes("uw-dialog-footer").style("margin-top: auto"):
                 ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
                 ui.button(
                     "Prepare task",
                     icon="play_arrow",
-                    on_click=lambda: _plan_task_confirmed(dialog, detail),
+                    on_click=lambda: _plan_task_confirmed(dialog, detail, remarks_input.value),
                 ).props("unelevated no-caps color=primary")
     dialog.open()
 
 
-def _plan_task_confirmed(dialog: Any, detail: Any) -> None:
-    """Close the dialog and start planning the task with its stored prompt."""
+def _plan_task_confirmed(dialog: Any, detail: Any, remarks: str = "") -> None:
+    """Close the dialog and start planning the task with its prompt + remarks."""
     dialog.close()
-    _start_task_planning(detail)
+    _start_task_planning(detail, remarks)
 
 
-def _start_task_planning(detail: Any) -> None:
+def _start_task_planning(detail: Any, remarks: str = "") -> None:
     """Launch the generation/planning pass for an imported ``NOT_PLANNED`` task."""
     instance = page_instance_url()
     if _session_ended(instance):
@@ -626,13 +641,21 @@ def _start_task_planning(detail: Any) -> None:
         validation_config = run_validation_config(instance, detail.run_id)
     except Exception:  # noqa: BLE001 — an unreadable optional recipe must not block planning
         validation_config = None
+    validated_prompt = detail.validated_prompt
+    if (remarks or "").strip():
+        validated_prompt = append_operator_note(
+            detail.prompt,
+            detail.validated_prompt,
+            remarks,
+            stamp=datetime.now().isoformat(timespec="minutes"),
+        )
     _start_generation(
         detail.run_id,
         detail.prompt,
         credentials.user,
         credentials.password,
         instance=instance,
-        validated_prompt=detail.validated_prompt,
+        validated_prompt=validated_prompt,
         budget=detail.llm_budget,
         validation_config=validation_config,
     )
@@ -717,6 +740,33 @@ def _on_review(e: Any) -> None:
     is refused here as well instead of opening a page for a missing run.
     """
     run_id = e.args["name"] if isinstance(e.args, dict) else e.args
+    _open_review(run_id)
+
+
+def _on_row_click(e: Any) -> None:
+    """Open the clicked task's review page, unless the click was a control.
+
+    Quasar emits ``rowClick`` for every click inside a body row, including the
+    selection checkbox and the action buttons. The page's capture listener
+    tags those events (``__ompControlClick``) before they bubble, so a control
+    click keeps doing its own job and only a click on the row itself navigates.
+    """
+    args = getattr(e, "args", None)
+    if not isinstance(args, list) or not args:
+        return
+    event = args[0] if isinstance(args[0], dict) else {}
+    if event.get("__ompControlClick"):
+        return
+    row = next((arg for arg in args if isinstance(arg, dict) and ("name" in arg or "id" in arg)), None)
+    if row is None:
+        return
+    run_id = row.get("name") or row.get("id")
+    if run_id:
+        _open_review(run_id)
+
+
+def _open_review(run_id: str) -> None:
+    """Validate the run state, then navigate to its review page."""
     instance = page_instance_url()
     try:
         detail = get_run(instance, run_id)

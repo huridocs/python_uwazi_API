@@ -184,9 +184,14 @@ def _sync_bulk_delete_button(instance: str | None = None) -> None:
         return
     instance = page_instance_url() if instance is None else instance
     if not session_is_active(instance):
+        delete_btn.set_text("Delete")
         delete_btn.set_enabled(False)
         return
     selection = getattr(context.client, "_task_selection", [])
+    # The count is the operator's only confirmation of WHAT the button will
+    # delete: it must move with every checkbox change, not only when the click
+    # happens to re-render the table.
+    delete_btn.set_text(f"Delete ({len(selection)})" if selection else "Delete")
     busy = any(_run_is_busy(instance, run_id) for run_id in selection)
     delete_btn.set_enabled(bool(selection) and not busy)
 
