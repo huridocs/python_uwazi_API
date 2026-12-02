@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import sys
 import threading
-import time
 import traceback
 
 from loguru import logger
@@ -47,24 +46,16 @@ class MemoryMonitor(threading.Thread):
         self,
         thresholds_mb: tuple[int, ...] = DEFAULT_THRESHOLDS_MB,
         interval: float = 10.0,
-        log_every_seconds: float = 120.0,
-        step_mb: float = 250.0,
     ) -> None:
         super().__init__(name="memory-monitor", daemon=True)
         self._thresholds = sorted(threshold for threshold in thresholds_mb if threshold > 0)
         self._interval = max(0.05, interval)
-        self._log_every = max(self._interval, log_every_seconds)
-        self._step_mb = max(1.0, step_mb)
         self._stop_event = threading.Event()
         self._crossed: set[int] = set()
-        self._last_log = 0.0
-        self._last_rss = 0.0
 
     # --- thread body ----------------------------------------------------------
 
     def run(self) -> None:
-        started = time.monotonic()
-        self._last_log = started
         while not self._stop_event.wait(self._interval):
             try:
                 self.sample()
@@ -72,13 +63,8 @@ class MemoryMonitor(threading.Thread):
                 logger.debug("memory monitor sample failed: {}", exc)
 
     def sample(self) -> float:
-        """Read RSS, log the level, and dump the threads at a threshold (once)."""
+        """Read RSS and dump the threads at a threshold (once)."""
         rss = current_rss_mb()
-        now = time.monotonic()
-        if rss - self._last_rss >= self._step_mb or now - self._last_log >= self._log_every:
-            logger.info("memory: {:>6.0f} MB (monitor)", rss)
-            self._last_rss = rss
-            self._last_log = now
         for threshold in self._thresholds:
             if rss >= threshold and threshold not in self._crossed:
                 self._crossed.add(threshold)
