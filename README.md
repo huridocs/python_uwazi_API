@@ -10,7 +10,7 @@
 
 ### From Git
 ```bash
-pip install git+https://github.com/huridocs/python_uwazi_API@2026.12.2.4
+pip install git+https://github.com/huridocs/python_uwazi_API@2026.12.3.1
 ```
 
 ### Local Development
