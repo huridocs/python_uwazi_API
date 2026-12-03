@@ -80,6 +80,102 @@ def copy_to_clipboard(text: str | Callable[[], str], label: str = "Copy") -> Non
     ui.button(label, icon="content_copy", on_click=_do_copy).props("flat dense no-caps").classes("uw-btn-ghost")
 
 
+# Shared guard for the two Enter helpers below. A keystroke belongs to the
+# focused control when that control is multiline (a textarea or a rich-text
+# editor), a combobox (Enter accepts the highlighted option / adds the typed
+# chip), or when the browser/Quasar already handled it.
+_ENTER_OWNED_BY_CONTROL_JS = """
+  if (e.key !== 'Enter' || e.isComposing) return;
+  const active = document.activeElement;
+  const tag = active && active.tagName ? active.tagName.toLowerCase() : '';
+  if (
+    e.repeat ||
+    tag === 'textarea' ||
+    tag === 'select' ||
+    (active && active.isContentEditable) ||
+    e.shiftKey || e.ctrlKey || e.metaKey || e.altKey ||
+    e.defaultPrevented ||
+    (active && active.closest &&
+      active.closest('.q-select, .q-menu, [role="combobox"], [role="listbox"], [role="option"]'))
+  ) return;
+"""
+
+
+def enter_activates(dialog: Any, action: Callable[[], Any]) -> None:
+    """Make Enter run the modal's default action (its primary button).
+
+    The listener sits on the dialog, so it fires wherever focus is inside it —
+    the operator never has to tab to the button first. A focused BUTTON is
+    skipped: the browser already activates it on Enter, and running the default
+    action on top would press two things with one keystroke. Multiline inputs
+    and comboboxes keep Enter for themselves: a newline or a selected option is
+    never worth discarding to advance.
+
+    Escape needs no code here: Quasar closes every non-persistent dialog on Esc.
+    Persistent dialogs use ``no-backdrop-dismiss`` instead so Esc keeps working
+    without letting an accidental backdrop click discard the input.
+    """
+    dialog.on(
+        "keydown.enter",
+        lambda _: action(),
+        js_handler=f"(e) => {{ {_ENTER_OWNED_BY_CONTROL_JS} if (tag !== 'button' && tag !== 'a') emit(); }}",
+    )
+
+
+# The wizard's own listener runs in the CAPTURE phase: Quasar's radio stops
+# Enter from bubbling, yet the operator still expects Enter on a selected radio
+# to walk to the next screen. NiceGUI's declarative ``.on`` cannot capture the
+# key before that stop, so this listener is installed natively on the dialog.
+_ENTER_ADVANCES_JS = f"""(e) => {{
+  {_ENTER_OWNED_BY_CONTROL_JS}
+  if (tag === 'button' || tag === 'a') return;
+  const host = e.currentTarget;
+  if (!host) return;
+  const button = [...host.querySelectorAll('.q-btn.bg-primary')].find(
+    (candidate) => candidate.offsetParent !== null &&
+      !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true'
+  );
+  if (button) {{ e.preventDefault(); button.click(); }}
+}}"""
+
+
+def enter_advances(dialog: Any) -> None:
+    """Make Enter press the step's primary action, wherever focus is.
+
+    The wizard and the guided form walk several screens that each render their
+    own primary button (Next, Continue, Confirm, Generate); this clicks the one
+    the current screen shows instead of requiring a trip to it. Primary buttons
+    carry Quasar's ``bg-primary`` class, and the stepper only keeps the active
+    panel in the DOM, so the match is the current screen's action.
+
+    Multiline inputs, comboboxes, and focused buttons/links keep Enter for
+    themselves (see ``enter_activates``); the operator still presses their own
+    control first.
+
+    The dialog element may not be mounted yet when this is called (the click
+    that opened it is still being applied), so the installer retries briefly.
+    """
+    html_id = getattr(dialog, "html_id", f"c{dialog.id}")
+    ui.run_javascript(
+        f"""
+        (() => {{
+          const install = () => {{
+            const host = document.getElementById({html_id!r});
+            if (!host) return false;
+            if (!host.dataset.uwEnterAdvances) {{
+              host.dataset.uwEnterAdvances = '1';
+              host.addEventListener('keydown', {_ENTER_ADVANCES_JS}, true);
+            }}
+            return true;
+          }};
+          if (install()) return;
+          const timer = setInterval(() => {{ if (install()) clearInterval(timer); }}, 50);
+          setTimeout(() => clearInterval(timer), 5000);
+        }})();
+        """
+    )
+
+
 def script_dialog(run_id: str) -> None:
     """Modal: the run's generated Python script (only reachable when a script exists).
 
@@ -144,4 +240,5 @@ def script_dialog(run_id: str) -> None:
                         ui.label("Script").classes("text-subtitle1 text-grey-7")
                         copy_to_clipboard(detail.script, "Copy script")
                     ui.code(detail.script, language="python").classes("w-full shrink-0")
+    enter_activates(dialog, dialog.close)
     dialog.open()

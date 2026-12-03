@@ -26,6 +26,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
 )
 from uwazi_admin_agent.drivers.web.task_dialogs import (
+    enter_activates,
     modal_header,
 )
 
@@ -59,6 +60,10 @@ def _confirm_dialog(
                     color="negative",
                     on_click=lambda: _confirm_and_close(dialog, on_confirm, success_msg, instance, run_id, kind),
                 ).props("unelevated no-caps")
+    enter_activates(
+        dialog,
+        lambda: _confirm_and_close(dialog, on_confirm, success_msg, instance, run_id, kind),
+    )
     dialog.open()
 
 
@@ -70,7 +75,7 @@ def _rename_dialog(run_id: str) -> None:
     """
     with context.client.layout:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg uw-dialog"):
-            dialog.props("persistent")
+            dialog.props("no-backdrop-dismiss")
             modal_header(dialog, f"Rename task — {run_id}")
             name_input = (
                 ui.input(
@@ -88,6 +93,7 @@ def _rename_dialog(run_id: str) -> None:
                     icon="edit",
                     on_click=lambda: _rename_confirm(dialog, run_id, name_input),
                 ).props("unelevated no-caps color=primary")
+    enter_activates(dialog, lambda: _rename_confirm(dialog, run_id, name_input))
     dialog.open()
 
 
@@ -147,6 +153,7 @@ def _error_dialog(run_id: str) -> None:
                             row_key="time",
                             pagination={"rowsPerPage": 0},
                         ).props("flat separator=none").classes("w-full uw-table")
+    enter_activates(dialog, dialog.close)
     dialog.open()
 
 
@@ -432,6 +439,7 @@ def _changes_dialog(row: dict[str, Any], changes: list[PropertyChange]) -> None:
                         </q-td>
                         """,
                     )
+    enter_activates(dialog, dialog.close)
     dialog.open()
 
 
@@ -454,6 +462,7 @@ def _segmentation_dialog(row: dict[str, Any]) -> None:
                         "text-body2 text-grey-7"
                     )
                 background_tasks.create(_load_segmentation(body, row), name=f"segmentation {row['shared_id']}")
+    enter_activates(dialog, dialog.close)
     dialog.open()
 
 

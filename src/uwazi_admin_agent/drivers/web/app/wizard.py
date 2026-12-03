@@ -41,6 +41,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
 )
 from uwazi_admin_agent.drivers.web.task_dialogs import (
+    enter_advances,
     modal_header,
 )
 
@@ -94,7 +95,7 @@ def _new_task_wizard() -> None:
     state: dict[str, Any] = {"name": "", "prompt": "", "final_prompt": ""}
 
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-4xl uw-dialog uw-dialog-wide"):
-        dialog.props("persistent")
+        dialog.props("no-backdrop-dismiss")
         modal_header(dialog, "New task")
         # The Quasar header lays the branchy steps out over two ragged rows, so
         # the wizard shows one line instead: "Step n of N · <title>". It follows
@@ -120,6 +121,10 @@ def _new_task_wizard() -> None:
         _sync_test_set_step(state)
         _sync_step_indicator(state, stepper.value)
         dialog.open()
+        # Enter walks to the next screen (Next / Continue / Confirm / Generate)
+        # from any control that does not own the key itself; the guided form's
+        # questions live inside this dialog and advance the same way.
+        enter_advances(dialog)
 
 
 def _wizard_step_task(

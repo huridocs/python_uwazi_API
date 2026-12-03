@@ -6,7 +6,7 @@ from typing import Any
 
 from nicegui import context, ui
 
-from uwazi_admin_agent.drivers.web.task_dialogs import modal_header
+from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates, modal_header
 
 
 def _simple_confirm(title: str, message: str, on_confirm: Any) -> None:
@@ -19,6 +19,7 @@ def _simple_confirm(title: str, message: str, on_confirm: Any) -> None:
                 ui.button("Confirm", color="negative", on_click=lambda: _fire(dialog, on_confirm)).props(
                     "unelevated no-caps"
                 )
+    enter_activates(dialog, lambda: _fire(dialog, on_confirm))
     dialog.open()
 
 

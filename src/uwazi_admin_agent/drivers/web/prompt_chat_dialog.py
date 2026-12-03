@@ -104,7 +104,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
     regenerate_from_chat,
 )
 from uwazi_admin_agent.drivers.web.session import credentials_for_instance, page_instance_url
-from uwazi_admin_agent.drivers.web.task_dialogs import modal_header
+from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates, modal_header
 
 # The projected output tokens per regeneration turn (the Run button's planning
 # pass). The clarification turns are cheap and run on the configured defaults.
@@ -634,7 +634,7 @@ def _open_questions_dialog(state: dict[str, Any], questions: list[Any]) -> None:
             previous.delete()
 
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl uw-dialog").props("style=height:85dvh"):
-            dialog.props("persistent")
+            dialog.props("no-backdrop-dismiss")
             with ui.column().classes("w-full h-full items-stretch no-wrap"):
                 modal_header(dialog, "Clarifying questions")
                 with ui.scroll_area().classes("w-full grow q-mt-sm"):
@@ -661,6 +661,7 @@ def _open_questions_dialog(state: dict[str, Any], questions: list[Any]) -> None:
                         icon="send",
                         on_click=lambda: _submit_answers(state, dialog, answer_widgets),
                     ).props("unelevated no-caps color=primary")
+        enter_activates(dialog, lambda: _submit_answers(state, dialog, answer_widgets))
         state["_questions_dialog"] = dialog
     dialog.open()
 

@@ -38,6 +38,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
     session_is_active,
 )
+from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates
 
 from .header import brand_home, instance_badge
 from .status_display import run_status_label
@@ -252,6 +253,7 @@ def _confirm(title: str, message: str, on_confirm: Any) -> None:
                 ui.button("Confirm", color="negative", on_click=lambda: _fire(dialog, on_confirm)).props(
                     "unelevated no-caps"
                 )
+    enter_activates(dialog, lambda: _fire(dialog, on_confirm))
     dialog.open()
 
 

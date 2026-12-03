@@ -35,7 +35,7 @@ from uwazi_admin_agent.domain.llm_budget import (
     estimate_pass_cost,
     format_money,
 )
-from uwazi_admin_agent.drivers.web.task_dialogs import modal_header
+from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates, modal_header
 
 
 class SpendEstimate(BaseModel):
@@ -174,6 +174,7 @@ def confirm_llm_spend(
                     icon="play_arrow",
                     on_click=lambda: _approve(dialog, estimate, on_approve, cost_input, requests_input),
                 ).props("unelevated no-caps color=primary")
+    enter_activates(dialog, lambda: _approve(dialog, estimate, on_approve, cost_input, requests_input))
     dialog.open()
 
 

@@ -32,7 +32,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
     session_user,
 )
-from uwazi_admin_agent.drivers.web.task_dialogs import modal_header
+from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates, modal_header
 
 from .broadcast import (
     _broadcast_rows,
@@ -396,6 +396,7 @@ def _export_tasks_csv() -> None:
                     icon="download",
                     on_click=lambda: _download_selected_tasks(dialog, table, instance),
                 ).props("unelevated no-caps color=primary")
+    enter_activates(dialog, lambda: _download_selected_tasks(dialog, table, instance))
     dialog.open()
 
 
@@ -429,7 +430,7 @@ def _import_tasks_csv() -> None:
         return
     with context.client.layout:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl uw-dialog"):
-            dialog.props("persistent")
+            dialog.props("no-backdrop-dismiss")
             modal_header(dialog, "Import tasks from CSV")
             ui.label(
                 "Tasks are imported as “Drafted”. No AI runs and nothing is written to Uwazi during import. "
@@ -602,7 +603,7 @@ def _plan_task_dialog(run_id: str) -> None:
             ui.dialog() as dialog,
             ui.card().classes("w-full max-w-2xl uw-dialog").style("height: 80dvh; max-height: 900px"),
         ):
-            dialog.props("persistent")
+            dialog.props("no-backdrop-dismiss")
             modal_header(dialog, f"Prepare task — {run_id}")
             ui.label(
                 "This uses the AI to prepare the task: it writes the script and builds the review table. "
