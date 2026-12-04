@@ -417,6 +417,25 @@ def sub_revertable(sub: Suggestion, *, in_place: bool) -> bool:
     )
 
 
+def _status_note(sub: Suggestion, status_label: str) -> str:
+    """The tooltip text behind one suboperation's status badge (pure).
+
+    A test-set verdict needs a sentence: "mismatch" beside an empty suggestion
+    is the score saying the script did not produce the frozen value, and that
+    is not obvious from the badge alone.
+    """
+    if sub.is_validation:
+        if status_label == "match":
+            return "The script's suggestion matches the frozen test-set value."
+        if sub.proposed_value is None:
+            return (
+                "No suggestion was produced for this test-set entity, so it counts as a mismatch against the "
+                "frozen value. Test-set rows are scored, never applied."
+            )
+        return "The script's suggestion differs from the frozen test-set value. Test-set rows are scored, never applied."
+    return ""
+
+
 def suboperation_row(
     sub: Suggestion,
     *,
@@ -467,7 +486,14 @@ def suboperation_row(
     if blocked:
         note = rerun_blocked_reason(sub.op)
     elif sub.is_validation:
-        note = "validation row — evidence for the score; promote the entity to run it"
+        # The operator asked what "validate" means and how to act on the row.
+        # Name the measurement, then the EXACT control that makes it runnable
+        # ("promote" was a verb with no button behind it).
+        note = (
+            "test-set row — the script's suggestion is compared with the value frozen when the test set was "
+            "created; it is never applied. Open the entity (Edit) and choose “Remove from validation” to make "
+            "it runnable"
+        )
     elif revert_selectable and selectable:
         note = "already applied — select it to revert this write"
     elif revert_selectable:
@@ -535,11 +561,16 @@ def suboperation_row(
         "proposed": proposed,
         "current_full": current_full,
         "proposed_full": proposed_full,
+        # A test-set row's "current" value is the FROZEN label the score
+        # compares against, not Uwazi's live value: naming it "Current" made
+        # the row read as a stale suggestion. Every other row keeps "Current".
+        "current_label": "Frozen value" if sub.is_validation else "Current",
         "match": match,
         "match_color": MATCH_COLORS.get(match, "grey-4"),
         "status": status_label,
         "is_validation": bool(sub.is_validation),
         "status_color": status_color,
+        "status_note": _status_note(sub, status_label),
         # A part is selectable only while a Run can still write it. APPLIED and
         # DISCARDED parts stay visible (and revertable/restorable) but must not
         # inflate Run (N) / Discard (N). A REVERTED delete/merge is visible too,
@@ -960,13 +991,13 @@ def display_operation(ops: Iterable[str]) -> str:
 def _operation_words(item: OperationReviewRow) -> str:
     """The Operation column's text for one review row (pure).
 
-    A run's holdout rows are evidence, not work, so they read ``validate``
+    A run's holdout rows are evidence, not work, so they read ``test set``
     instead of repeating the write they record. An ``update`` that the run
     EXCLUDED reads ``excluded``. A mixed operation (some holdout, some regular)
     keeps its real op names: it is work with evidence beside it.
     """
     if item.validation and item.validation >= len(item.subs) > 0:
-        return "validate"
+        return "test set"
     return ", ".join("excluded" if op == SKIPPED_OP else op for op in item.ops)
 
 
@@ -1145,13 +1176,13 @@ def operation_row(
         # happened to record for it: an entity the script could not process is
         # stored as ``skipped``, which used to print "excluded" — the word for
         # an entity outside the plan — on a row whose whole purpose is the
-        # validation measurement the Operation filter calls ``validate``.
+        # validation measurement the Operation filter calls "test set".
         if all_holdout:
             display_op = "validate"
         else:
             display_op = item.ops[0] if item.ops else ""
         display_label = "excluded" if display_op == SKIPPED_OP else display_op
-        display_ops = ["validate"] if all_holdout else ["excluded" if op == SKIPPED_OP else op for op in item.ops]
+        display_ops = ["test set"] if all_holdout else ["excluded" if op == SKIPPED_OP else op for op in item.ops]
         # A validation operation's Status badge is the frozen-label verdict its
         # parts carry (``match``/``mismatch``), never the word "validate" again:
         # the Operation column already says that, and the operator opened the
@@ -1174,7 +1205,8 @@ def operation_row(
             "rerun_blocked": False,
             "rerun_blocked_reason": "",
             "run_title": (
-                "Validation evidence — this row is scored, never run"
+                "Test-set row — scored against the frozen value, never applied. Open the entity and choose "
+                "“Remove from validation” to make it runnable"
                 if all_holdout
                 else "This row reports a result; it is display-only"
             ),

@@ -82,7 +82,7 @@ OP_LABELS: dict[str, str] = {
     "info": "information",
     "matched": "matches Uwazi",
     "skipped": "excluded",
-    "validate": "validate",
+    "validate": "test set",
 }
 
 MATCH_COLORS: dict[str, str] = {
@@ -151,7 +151,7 @@ RUN_OP_PHRASES: dict[str, str] = {
     "create_and_delete": "Merge (create + delete)",
     "matched": "Already matches Uwazi",
     "skipped": "Excluded",
-    "validate": "Validate",
+    "validate": "Test set",
 }
 
 

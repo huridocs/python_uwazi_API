@@ -614,6 +614,31 @@ def _filter_bar(state: dict[str, Any]) -> None:
         with ui.row().classes("items-center gap-3 no-wrap ml-auto"):
             ui.button("Reset", on_click=lambda: _reset_filters(state)).props("flat dense no-caps").classes("reset-link")
             _expand_all_button(state)
+    _validation_filter_hint(state)
+
+
+def _validation_filter_hint(state: dict[str, Any]) -> None:
+    """Explain the test-set filter in place, whenever it is active (pure UI).
+
+    The Operation filter calls the holdout rows "test set", and the operator
+    asked what that means and how to act on the rows: the hint states the
+    measurement, that the rows are never applied, and the exact control that
+    makes an entity runnable. It is hidden for every other filter so it never
+    competes with the table.
+    """
+    hint = ui.label(
+        "Test-set rows measure accuracy: each suggestion is compared with the value frozen when the test set "
+        "was created, and is never applied. To make an entity runnable, open it and choose "
+        "“Remove from validation”."
+    ).classes("w-full text-caption text-grey-7 q-mt-none")
+    select = state.get("_op_select")
+    if select is not None:
+        hint.bind_visibility_from(
+            select,
+            "value",
+            backward=lambda value: "validate" in ([value] if isinstance(value, str) else (value or [])),
+        )
+    hint.set_visibility("validate" in (state.get("op") or []))
 
 
 def _expand_all_button(state: dict[str, Any]) -> None:

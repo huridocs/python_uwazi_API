@@ -185,12 +185,14 @@ def test_the_validation_filter_is_usable_by_the_store() -> None:
     assert SuggestionFilter().is_validation is None
 
 
-def test_the_table_reads_a_validation_row_as_validate_and_never_runnable() -> None:
+def test_the_table_reads_a_test_set_row_and_never_runnable() -> None:
     payload = suboperation_row(_sub(is_validation=True), checked=False, in_place=True)
     assert payload["status"] == "mismatch"
     assert payload["runnable"] is False
     assert payload["selectable"] is False
-    assert "validation row" in payload["note"]
+    assert "test-set row" in payload["note"]
+    assert "Remove from validation" in payload["note"]
+    assert payload["current_label"] == "Frozen value"
     assert payload["op"] == "update"
 
 
@@ -444,7 +446,7 @@ def test_a_held_out_entity_the_script_skipped_gets_a_measured_row() -> None:
         subs=[skipped_row],
     )
     payload = view.operation_row(operation)
-    assert payload["ops"] == "validate"
+    assert payload["ops"] == "test set"
     # Evidence, never work: no checkbox, no Run/Discard/Revert action.
     assert payload["is_display_only"] is True
     assert payload["has_checkable"] is False
@@ -530,7 +532,7 @@ def test_a_skipped_holdout_record_is_rendered_as_the_measured_row() -> None:
         subs=[row],
     )
     payload = view.operation_row(operation)
-    assert payload["ops"] == "validate"
+    assert payload["ops"] == "test set"
     # The Status cell carries the frozen-label VERDICT ("match"/"mismatch"), not
     # the word "validate" the Operation column already prints: a missing
     # prediction is a mismatch, and the operator opened the table to read it.

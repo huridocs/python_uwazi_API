@@ -234,13 +234,13 @@ def test_the_performance_line_is_hidden_without_a_test_set() -> None:
         assert performance_visible({"state": state, "set": object(), "score": None}) is True
 
 
-def test_a_validation_operation_badge_carries_the_verdict_not_the_word_validate() -> None:
-    """The Operation column says "validate"; the Status column must say the verdict."""
+def test_a_test_set_operation_badge_carries_the_verdict_not_the_word_validate() -> None:
+    """The Operation column names the test set; the Status column says the verdict."""
     matched = _sub(id=1, property_name="states", match=True)
     matched = matched.model_copy(update={"is_validation": True})
     row = view.operation_row(_holdout_row([matched]))
 
-    assert row["ops"] == "validate"
+    assert row["ops"] == "test set"
     assert row["run_status"] == "match"
     assert row["run_status_color"] == "green-9"
     assert row["status_hidden"] is False
@@ -274,3 +274,36 @@ def _holdout_row(subs: list[Suggestion]) -> OperationReviewRow:
         has_outcome=True,
         subs=subs,
     )
+
+
+def test_a_test_set_sub_row_names_the_frozen_value_and_the_removal_action() -> None:
+    """The operator asked what "validate" means and how to act on the row.
+
+    The Current column of a test-set row is the FROZEN label the score compares
+    against, and the only actionable control is "Remove from validation" in the
+    entity window — the old note said "promote the entity" with no such button.
+    """
+    sub = _sub(
+        id=9,
+        property_name="doc_code",
+        is_validation=True,
+        match=False,
+        proposed_value=None,
+        current_value=[{"value": "A/RES/80/191"}],
+        skip_reason="no_match",
+        op="skipped",
+    )
+    payload = view.suboperation_row(sub, checked=False, in_place=False)
+
+    assert payload["current_label"] == "Frozen value"
+    assert "Remove from validation" in payload["note"]
+    assert "never applied" in payload["note"]
+    assert "mismatch" in payload["status_note"]
+
+
+def test_a_test_set_match_row_keeps_the_plain_current_label() -> None:
+    sub = _sub(id=10, is_validation=True, match=True, proposed_value=[{"value": "a"}])
+    payload = view.suboperation_row(sub, checked=False, in_place=False)
+    assert payload["current_label"] == "Frozen value"
+    assert payload["status"] == "match"
+    assert "matches" in payload["status_note"]

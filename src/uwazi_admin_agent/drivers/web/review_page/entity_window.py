@@ -910,17 +910,15 @@ def _entity_suggestions(
         with ui.card().classes(classes):
             with ui.row().classes("w-full items-center justify-between no-wrap"):
                 with ui.column().classes("items-start no-wrap").style("min-width: 0"):
-                    if suggestion.op == SKIPPED_OP:
+                    if suggestion.op == SKIPPED_OP and not suggestion.is_validation:
                         ui.label("Excluded").classes("text-subtitle2")
                         ui.label(skip_reason_label(suggestion.skip_reason)).classes("text-caption text-grey-7")
-                    elif suggestion.op == MATCHED_OP:
-                        ui.label(property_heading(suggestion.property_name, suggestion.op, resolved)).classes(
-                            "text-subtitle2"
-                        )
                     else:
                         ui.label(property_heading(suggestion.property_name, suggestion.op, resolved)).classes(
                             "text-subtitle2"
                         )
+                        if suggestion.is_validation:
+                            ui.label("Test set — scored, never applied").classes("text-caption text-purple-7")
                 with ui.row().classes("items-center no-wrap gap-1"):
                     ui.badge(match_label(suggestion.match)).props(f"color={MATCH_COLORS[match_label(suggestion.match)]}")
                     ui.badge(sub_status_label(suggestion.status)).props(f"color={sub_status_color(suggestion.status)}")
@@ -957,20 +955,32 @@ def _entity_suggestions(
                     "text-body2 text-teal-9",
                 )
             if suggestion.op == SKIPPED_OP:
+                property_type = property_types.get(suggestion.property_name or "")
+                if suggestion.is_validation:
+                    # A test-set entity the script could not process: the frozen
+                    # label is what the score compares against, so it must be
+                    # visible even though nothing was proposed.
+                    _entity_value_label(
+                        f"Frozen value (test set): {_render_value(suggestion.current_value, property_type, titles)}",
+                        "text-body2 text-grey-7",
+                    )
+                    _entity_value_label("Suggestion: — (nothing was proposed)", "text-body2 text-teal-9")
+                    _entity_value_label(f"Why: {skip_reason_label(suggestion.skip_reason)}", "text-body2 text-grey-7")
                 if suggestion.context:
                     _entity_value_label(
                         f"Input text the script read: {suggestion.context}",
                         "text-body2 text-grey-7",
                     )
-                if suggestion.proposed_value:
+                if suggestion.proposed_value and not suggestion.is_validation:
                     _entity_value_label(
                         f"Evidence for this exclusion: {suggestion.proposed_value}",
                         "text-body2 text-grey-7",
                     )
             if suggestion.op in PROPERTY_OPS:
                 property_type = property_types.get(suggestion.property_name or "")
+                current_label = "Frozen value (test set)" if suggestion.is_validation else "Current value"
                 _entity_value_label(
-                    f"Current value: {_render_value(suggestion.current_value, property_type, titles)}",
+                    f"{current_label}: {_render_value(suggestion.current_value, property_type, titles)}",
                     "text-body2 text-grey-7",
                 )
                 if property_type == RELATIONSHIP_TYPE:
@@ -1057,6 +1067,12 @@ def _entity_suggestions(
                     _entity_value_label(
                         f"Input text the suggestion was read from: {suggestion.context}",
                         "text-body2 text-grey-7",
+                    )
+                if suggestion.is_validation:
+                    _entity_value_label(
+                        "Scored against the frozen value; never applied. Use “Remove from validation” above to "
+                        "make this entity runnable.",
+                        "text-caption text-grey-7",
                     )
 
     if merge_rows:

@@ -498,7 +498,8 @@ def _change_table(state: dict[str, Any]) -> None:
                   </q-icon>
                   <span class="sub-item-title">{{ c.label || c.target_text || 'Suggestion' }}</span>
                   <q-badge v-if="c.language" color="teal-9" class="lang-pill">{{ c.language }}</q-badge>
-                  <q-badge v-if="c.status" class="status-pill" :class="'status-' + c.status_kind">{{ c.status }}</q-badge>
+                  <q-badge v-if="c.status" class="status-pill" :class="'status-' + c.status_kind"
+                           :title="c.status_note || ''">{{ c.status }}</q-badge>
                   <div v-if="!c.structural && !c.is_info && !c.is_display_only" class="sub-item-actions">
                     <q-btn dense flat round size="sm" icon="more_horiz" color="grey-8"
                            :disable="props.row.read_only" @click.stop>
@@ -543,7 +544,7 @@ def _change_table(state: dict[str, Any]) -> None:
                 <div v-if="c.caption" class="sub-item-caption">{{ c.caption }}</div>
                 <div class="sub-item-values">
                   <div class="sub-value">
-                    <span class="sub-value-label">Current</span>
+                    <span class="sub-value-label">{{ c.current_label || 'Current' }}</span>
                     <div class="sub-value-text sub-current" :title="c.current_full">{{ c.current || '—' }}</div>
                   </div>
                   <div class="sub-value">
