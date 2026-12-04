@@ -15,8 +15,10 @@ from uwazi_admin_agent.adapters.pydantic_ai_runtime import PydanticAiLlmRuntime
 from uwazi_admin_agent.adapters.script_emitter import emit_generated_script
 from uwazi_admin_agent.configuration import (
     DUMMY_LANGUAGE,
+    TRANSIENT_RETRY_BASE_SECONDS,
 )
 from uwazi_admin_agent.domain.generated_script import GeneratedScript
+from uwazi_admin_agent.domain.generation_outcome import plan_failure_outcome
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
 from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus, can_plan_run
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome
@@ -38,6 +40,7 @@ from uwazi_admin_agent.domain.suggestion import (
     SKIPPED_OP,
     SuggestionFilter,
 )
+from uwazi_admin_agent.domain.transient_errors import is_transient_error, transient_failure_message
 from uwazi_admin_agent.drivers.runtime import build_backup_store, build_runtime
 from uwazi_admin_agent.use_cases.generate_predictions_use_case import (
     GeneratePredictionsUseCase,
@@ -52,7 +55,7 @@ from uwazi_admin_agent.use_cases.generation_stages import (
 from uwazi_admin_agent.use_cases.pass_memory import PassMemoryWatchdog, rss_report
 
 from .drift import refresh_baseline_after_run
-from .models import GenerateError, TableUpdateResult
+from .models import GenerateError, GenerationIncomplete, TableUpdateResult
 from .wiring import _paths, _script_caps_budget, build_suggestion_store, read_run_script
 
 
@@ -202,7 +205,12 @@ async def _create_and_generate(
     automatic planning pass that fills the review table. On generation failure
     the manifest is persisted with ``status=GENERATION_FAILED`` (the prompt
     yaml stays on disk for retry) and :class:`GenerateError` is raised so the
-    caller shows a short toast; the full detail lives on the manifest.
+    caller shows a short toast; the full detail lives on the manifest. A
+    planning pass that fails AFTER recording rows instead raises
+    :class:`GenerationIncomplete` and leaves the run ``planned``: the kept rows
+    are a reviewable table, so it must not be reported as a failed generation.
+    A temporary upstream failure (Uwazi/model 5xx, a timeout) is retried instead
+    of being attributed to the generated script.
 
     ``name`` is validated BEFORE anything is written: it becomes the run's
     folder name, so a separator in it would write into another run's tree — or
@@ -309,6 +317,11 @@ async def _create_and_generate(
         run_path.mkdir(parents=True, exist_ok=True)
         emit_generated_script(script, run_path)
     except Exception as exc:
+        # A transient upstream failure (Uwazi 5xx after its retry budget, a
+        # model-service 5xx, a timeout) keeps its raw text for support but gets
+        # an operator-facing sentence: "ResponseError('too many 500 error
+        # responses')" read like a bug in the task.
+        message = transient_failure_message(exc) if is_transient_error(exc) else str(exc)
         manifest = MigrationManifest(
             run_id=name,
             created_at=datetime.now(timezone.utc),
@@ -318,13 +331,13 @@ async def _create_and_generate(
             script="",
             status=RunStatus.GENERATION_FAILED,
             snapshot_dir=str(run_path),
-            error=str(exc),
+            error=message,
             error_step="generate",
             llm_budget=budget,
             validation_config=_config_dict(validation_config),
         )
         runtime.backup_store.save_manifest(name, manifest)
-        raise GenerateError(str(exc)) from exc
+        raise GenerateError(message) from exc
     finally:
         watchdog.stop()
         rss_report("LLM generation finished")
@@ -355,7 +368,25 @@ async def _create_and_generate(
     try:
         await run_auto_scan(url, name, user, password, budget)
     except PredictionPassError as exc:
-        # 1. SELF-REPAIR: a script CRASH during the FIRST plan pass is a model
+        # 1. A TRANSIENT upstream failure (Uwazi/model 5xx, timeout, an exhausted
+        #    HTTP retry) is NOT a script bug: retry the PASS once, without
+        #    spending an authoring turn on a script that may be correct.
+        if exc.transient:
+            logger.warning(
+                "run {}: the first plan pass hit a transient upstream failure ({}); retrying the pass",
+                name,
+                str(exc).splitlines()[0][:160],
+            )
+            if on_stage is not None:
+                on_stage(STAGE_PLANNING)
+            await asyncio.sleep(TRANSIENT_RETRY_BASE_SECONDS)
+            try:
+                await run_auto_scan(url, name, user, password, budget)
+                await _evaluate_quietly(url, name, user, password)
+                return
+            except PredictionPassError as retry_error:
+                exc = retry_error
+        # 2. SELF-REPAIR: a script CRASH during the FIRST plan pass is a model
         #    typo (the wrong helper name, an attribute the result object does
         #    not have); a safety-gate REJECTION is a source SHAPE the gate
         #    refuses before running. Both are re-opened in the same generation
@@ -366,7 +397,7 @@ async def _create_and_generate(
         #    the prompt, and re-authoring it would not know what to change.
         repaired = (
             None
-            if exc.refused
+            if exc.refused or exc.transient
             else await _repair_failed_plan(
                 use_case,
                 prompt=final_prompt,
@@ -376,7 +407,7 @@ async def _create_and_generate(
                 on_stage=on_stage,
             )
         )
-        # 2. Re-plan with the corrected source BEFORE it replaces anything: the
+        # 3. Re-plan with the corrected source BEFORE it replaces anything: the
         #    SAME declared plan kind, and a pass that crashes again (the repair
         #    could not fix the typo) keeps the original crash as this run's
         #    failure — no repair loop, Retry stays the escape hatch.
@@ -395,14 +426,33 @@ async def _create_and_generate(
                     plan_kind_override=manifest.plan_kind,
                 )
             except PredictionPassError as repair_error:
+                exc = repair_error
                 logger.warning("run {}: the repaired script also failed to plan: {}", name, repair_error)
         if replanned is None:
-            manifest.status = RunStatus.GENERATION_FAILED
-            manifest.error = str(exc)
+            # A pass that recorded rows before failing leaves a USABLE table:
+            # reporting "generation failed" while the review page showed
+            # processed entities was the contradiction the operator reported.
+            # The run then stays planned with a warning; only a pass with NO
+            # rows is a real generation failure.
+            kept = _run_row_count(url, name)
+            if kept > 0 and repaired is not None and _static_rejection(repaired.python_code) is None:
+                # The kept rows came from the REPAIRED script, not the original
+                # source: commit the source that actually produced the table (a
+                # static check keeps a rejected repair from becoming the run's
+                # committed script).
+                emit_generated_script(repaired, run_path)
+                manifest.script = repaired.python_code
+                manifest.plan_description = repaired.description
+            outcome = plan_failure_outcome(kept, str(exc))
+            manifest.status = outcome.status
+            manifest.error = outcome.message
             manifest.error_step = "plan"
             runtime.backup_store.save_manifest(name, manifest)
-            raise GenerateError(str(exc)) from exc
-        # 3. The repaired script planned cleanly under the same declared kind:
+            if outcome.status is RunStatus.GENERATION_FAILED:
+                raise GenerateError(str(exc)) from exc
+            logger.warning("run {}: plan pass failed after {} kept row(s): {}", name, kept, exc)
+            raise GenerationIncomplete(outcome.message) from exc
+        # 4. The repaired script planned cleanly under the same declared kind:
         #    persist it — it is now the run's committed script, the one that
         #    produced the review table the operator is about to see.
         logger.info(
@@ -415,8 +465,21 @@ async def _create_and_generate(
         manifest.plan_description = repaired.description
         runtime.backup_store.save_manifest(name, manifest)
 
-    # The script is committed and planned: score it against the holdout (if the
-    # run has one). A scoring failure must never lose a usable run.
+    await _evaluate_quietly(url, name, user, password)
+
+
+def _run_row_count(url: str, run_id: str) -> int:
+    """How many review rows a run currently holds (0 = no usable table)."""
+    try:
+        _rows, total = build_suggestion_store(url).query(run_id, SuggestionFilter(limit=1))
+        return int(total)
+    except Exception as exc:  # noqa: BLE001 — a count failure must not hide the error
+        logger.warning("could not count the review rows of {}: {}", run_id, exc)
+        return 0
+
+
+async def _evaluate_quietly(url: str, name: str, user: str, password: str) -> None:
+    """Run the holdout scoring, logging (never raising) a failure."""
     try:
         from .validation import evaluate_run
 
@@ -611,7 +674,8 @@ async def regenerate_from_chat(
     try:
         script = await use_case.execute(prompt_for_generation, on_stage=on_stage)
     except Exception as exc:  # noqa: BLE001 — surface as a generation error
-        raise GenerateError(str(exc)) from exc
+        message = transient_failure_message(exc) if is_transient_error(exc) else str(exc)
+        raise GenerateError(message) from exc
 
     if on_stage is not None:
         on_stage(STAGE_PLANNING)
@@ -634,11 +698,12 @@ async def regenerate_from_chat(
         # The regenerated plan has NOTHING runnable (or its kind is contradicted):
         # the run keeps the script and table the operator last reviewed, and the
         # status says this attempt produced nothing — the chat shows the message.
+        message = transient_failure_message(exc) if is_transient_error(str(exc)) else str(exc)
         manifest.status = RunStatus.GENERATION_FAILED
-        manifest.error = str(exc)
+        manifest.error = message
         manifest.error_step = "plan"
         runtime.backup_store.save_manifest(run_id, manifest)
-        raise GenerateError(str(exc)) from exc
+        raise GenerateError(message) from exc
 
     if on_stage is not None:
         on_stage(STAGE_SAVING)

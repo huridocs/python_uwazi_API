@@ -35,6 +35,16 @@ MAX_LLM_CALLS: int = 70
 # long merge script; it is a ceiling, not a target (shorter outputs cost nothing more).
 LLM_MAX_OUTPUT_TOKENS: int = 262144
 
+# Total attempts for one upstream call (LLM request, or a script's
+# llm_complete/llm_map) when the failure is a temporary 5xx/timeout. The Uwazi
+# HTTP client already retries 5xx internally; this covers the model provider
+# and the case where that retry budget was exhausted during a long read. Two
+# attempts ride out a single blip without multiplying a real outage's wait.
+TRANSIENT_RETRY_ATTEMPTS: int = 2
+
+# Base backoff between those attempts (seconds; doubles per retry).
+TRANSIENT_RETRY_BASE_SECONDS: float = 2.0
+
 # UsageLimits request cap for the extractor subagent (author_html_extractor).
 # The extractor samples files, authors `def extract`, and self-proves it in
 # process — fewer requests than a full generation run.

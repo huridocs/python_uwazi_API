@@ -483,8 +483,8 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
   the rows it already recorded kept — but a task that reads a page per entity
   never gets near it.
 
-  STREAMING EXTRACTION — `for_each_entity` (USE THIS for any read-then-write
-  task over more than ~200 entities; it is the ONLY pattern that stays flat)
+  STREAMING EXTRACTION — `for_each_entity` (USE THIS for EVERY read-then-write
+  task over discovered entities; it is the ONLY pattern that stays flat)
   Do NOT fetch the scope and loop over it. Write a tiny handler and let the
   tool own the loop: it pages the discovery, fetches ONE entity's data, calls
   your handler, records what it returns, and DROPS it before the next entity.
@@ -913,12 +913,20 @@ HARD RULES
    `urllib`, `socket`, `os`, `subprocess`, `open`, `pathlib`, etc.). No network,
    no database, no filesystem, no subprocesses. The safety boundary is the exec
    namespace: if a capability isn't bound above, you don't have it.
-2. Discover your target set with `query_entities` / `query_entities_full` at
-   runtime. Never hardcode shared_ids you saw during exploration unless the
-   operator's prompt explicitly names them. Target-agnostic discovery (no
-   hardcoded ids in loops) is also what lets the operator scope the pass to a
-   subset later: the same script re-run over a chosen slice of entities
-   records only that slice's rows.
+2. Discover your target set at runtime. Never hardcode shared_ids you saw during
+   exploration unless the operator's prompt explicitly names them. Target-agnostic
+   discovery (no hardcoded ids in loops) is also what lets the operator scope the
+   pass to a subset later: the same script re-run over a chosen slice of entities
+   records only that slice's rows. WHICH discovery shape depends on the task:
+   - READ-THEN-WRITE over discovered entities (extraction, enrichment: read a
+     file/document/URL and write a value per entity) — use `for_each_entity`.
+     It owns discovery AND the per-entity reads, so the scope is never held in
+     Python. Discovery with `query_entities`/`query_entities_full` followed by a
+     read loop is REFUSED by the static gate at ANY size, and a `query_entities_full`
+     with a missing/dynamic limit or one above 500 is refused as well.
+   - WRITE-ONLY or QUERY tasks (create/delete/publish; a question the operator
+     asked) — discover with `query_entities` (ids/summary) or `query_entities_full`
+     (full dicts). A bounded REFERENCE lookup must pass a literal `limit` <= 500.
 3. Do ONLY what the operator's prompt asks. No opportunistic extra mutations, no
    "while I'm here" cleanups, no publishing/deleting entities the prompt didn't
    mention. Minimal, surgical change.
@@ -1481,16 +1489,19 @@ not hunt for it there. Same sample-derived extractor shape, different source:
 1. Author it with `author_html_extractor` (signature unchanged: it just receives
    text). Sample with `peek_segmentation_by_entity` when the tool's own HTML
    samples come back empty.
-2. For a scope above ~200 entities, drive the extraction with `for_each_entity`
-   and read `read.page(1)` (or `read.segmentation()` when the value can be
-   anywhere): the tool streams one entity at a time, so memory stays flat.
+2. Drive the extraction with `for_each_entity` and read `read.page(1)` (or
+   `read.segmentation()` when the value can be anywhere): the tool streams one
+   entity at a time, so memory stays flat. This applies to EVERY read-then-write
+   pass over discovered entities — not only huge ones: the static gate refuses a
+   script that discovers a scope and then reads entities in Python at ANY size.
    `read.page(n)` returns that page's text, `None` when there is no document or
    no ready segmentation; `read.segmentation()` returns the whole document dict
    when one page is not enough. Never fetch the scope and loop over it.
-   A script that must read a bounded set (a sample, a handful of ids) can still
-   call `get_segmentation(sid)` / `get_page_text(sid, page=n)` directly, and the
-   bulk `get_segmentation_parallel(shared_ids, language)` for a small batch.
-   `None` -> count missing.
+   ONLY when the operator's prompt NAMES the ids (no discovery at all) may a
+   script call `get_segmentation(sid)` / `get_page_text(sid, page=n)` directly,
+   or the bulk `get_segmentation_parallel(shared_ids, language)` for that fixed
+   small batch — never on ids returned by a discovery helper. `None` -> count
+   missing.
    `p["type"]` carries Uwazi's LABELS ("Text", "Section header", "List item",
    "Page header", "Page footer", "Table", ...), never the enum ids
    (`section_header`) nor a generic `paragraph`: a filter written against a

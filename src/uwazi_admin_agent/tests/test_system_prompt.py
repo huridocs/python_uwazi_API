@@ -832,3 +832,34 @@ def test_prompt_covers_classification_and_metadata_extraction_contract() -> None
     assert "do NOT call `get_entity_files*` or `get_segmentation*`" in SYSTEM_PROMPT
     assert "determine the optimal extraction strategy" in SYSTEM_PROMPT
     assert "leave the suggestion\n  blank" in SYSTEM_PROMPT
+
+
+def test_prompt_reserves_discovery_helpers_for_write_only_and_query_tasks() -> None:
+    """A read-then-write pass MUST use for_each_entity at every size.
+
+    HARD RULE 2 used to tell the model to "discover your target set with
+    query_entities / query_entities_full" unconditionally, which contradicted
+    the streaming rule below it: the generated extraction script discovered
+    with query_entities_full and was refused by the materialisation gate on its
+    very first planning pass.
+    """
+    assert "READ-THEN-WRITE over discovered entities" in SYSTEM_PROMPT
+    assert "It owns discovery AND the per-entity reads" in SYSTEM_PROMPT
+    assert "REFUSED by the static gate at ANY size" in SYSTEM_PROMPT
+    assert "WRITE-ONLY or QUERY tasks" in SYSTEM_PROMPT
+
+
+def test_prompt_scopes_direct_document_reads_to_operator_named_ids() -> None:
+    """Direct get_page_text/get_segmentation is only safe for a FIXED id list.
+
+    A read of ids returned by a discovery helper is exactly the shape the
+    materialisation gate refuses; the prompt must not offer it as the small-scope
+    alternative any more.
+    """
+    assert "ONLY when the operator's prompt NAMES the ids" in SYSTEM_PROMPT
+    assert "never on ids returned by a discovery helper" in SYSTEM_PROMPT
+
+
+def test_prompt_tells_the_reader_for_each_entity_is_not_only_for_huge_scopes() -> None:
+    assert "USE THIS for EVERY read-then-write" in SYSTEM_PROMPT
+    assert "not only huge ones" in SYSTEM_PROMPT

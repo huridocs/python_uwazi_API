@@ -53,6 +53,7 @@ from uwazi_admin_agent.domain.suggestion_scoring import (
     records_to_suggestions,
     value_in_language,
 )
+from uwazi_admin_agent.domain.transient_errors import is_transient_error
 from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
 from uwazi_admin_agent.ports.file_repository_port import FileRepositoryPort
 from uwazi_admin_agent.ports.llm_runtime_port import LlmRuntimePort
@@ -623,7 +624,10 @@ class GeneratePredictionsUseCase:
             self._store.save_pass(final)
             # A script CRASH, not a refusal: the creation flow may spend ONE
             # repair round on it (the traceback re-opens the authoring turn).
-            raise PredictionPassError(error, refused=False)
+            # A TRANSIENT upstream failure (an exhausted HTTP retry, a provider
+            # 5xx) is NOT a script bug: re-authoring would burn a generation
+            # turn on a correct script, so the caller retries the pass instead.
+            raise PredictionPassError(error, refused=False, transient=is_transient_error(error))
 
         final = pass_row.model_copy(
             update={
@@ -730,11 +734,17 @@ class PredictionPassError(RuntimeError):
       name, an attribute the result object does not have). The traceback is the
       evidence an authoring repair round needs, which is what the creation flow
       runs once before giving up.
+
+    ``transient`` marks the sub-case where the crash text is really an upstream
+    failure (Uwazi/model 5xx, timeout, exhausted HTTP retry): the script may be
+    correct, so the caller retries the PASS instead of asking the model to
+    rewrite it.
     """
 
-    def __init__(self, message: str, *, refused: bool = True) -> None:
+    def __init__(self, message: str, *, refused: bool = True, transient: bool = False) -> None:
         super().__init__(message)
         self.refused = refused
+        self.transient = transient
 
 
 __all__ = [

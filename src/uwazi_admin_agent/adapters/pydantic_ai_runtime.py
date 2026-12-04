@@ -24,7 +24,7 @@ from typing import Any, override
 from loguru import logger
 from pydantic_ai import Agent, UsageLimits
 
-from uwazi_admin_agent.configuration import LLM_MAX_OUTPUT_TOKENS
+from uwazi_admin_agent.configuration import LLM_MAX_OUTPUT_TOKENS, TRANSIENT_RETRY_ATTEMPTS
 from uwazi_admin_agent.domain.llm_budget import LlmUsage
 from uwazi_admin_agent.ports.llm_runtime_port import (
     LlmBatchFormatError,
@@ -32,6 +32,7 @@ from uwazi_admin_agent.ports.llm_runtime_port import (
     LlmCallResult,
     LlmRuntimePort,
 )
+from uwazi_admin_agent.use_cases.llm_call_retry import run_with_transient_retries
 from uwazi_agent.ports.llm_port import LlmPort
 
 # The batched-call instruction template: numbered items in, one JSON array out.
@@ -110,9 +111,18 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
         )
 
     async def complete(self, instruction: str, text: str) -> LlmCallResult:
-        """Run ``instruction`` over one ``text`` in a single request."""
+        """Run ``instruction`` over one ``text`` in a single request.
+
+        A transient upstream failure (a provider 5xx, a timeout, an exhausted
+        HTTP retry) is retried under the shared policy: one slow request during
+        a long extraction pass must not turn into a failed entity row.
+        """
         prompt = f"{instruction}\n\n### TEXT\n{text}"
-        run = await self._agent().run(prompt, usage_limits=UsageLimits(request_limit=self._max_requests))
+        run = await run_with_transient_retries(
+            lambda: self._agent().run(prompt, usage_limits=UsageLimits(request_limit=self._max_requests)),
+            attempts=TRANSIENT_RETRY_ATTEMPTS,
+            label="llm_complete",
+        )
         output = str(getattr(run, "output", "") or "")
         return LlmCallResult(output=output, usage=_usage_of(run))
 
@@ -121,14 +131,20 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
 
         One retry with a correction note when the reply cannot be parsed; after
         that :class:`LlmBatchFormatError` propagates (the caller marks these
-        entities failed and continues).
+        entities failed and continues). Transient upstream failures are retried
+        under the shared policy before the format retry, so a 502 is not
+        mistaken for a malformed reply.
         """
         if not items:
             return LlmBatchResult(outputs=[], usage=LlmUsage())
         rendered = "\n".join(f"### ITEM {i}\n{item}" for i, item in enumerate(items))
         prompt = _BATCH_PROMPT.format(instruction=instruction, count=len(items), items=rendered)
         agent = self._agent()
-        run = await agent.run(prompt, usage_limits=UsageLimits(request_limit=self._max_requests))
+        run = await run_with_transient_retries(
+            lambda: agent.run(prompt, usage_limits=UsageLimits(request_limit=self._max_requests)),
+            attempts=TRANSIENT_RETRY_ATTEMPTS,
+            label="llm_map",
+        )
         usage = _usage_of(run)
         try:
             outputs = parse_batch_reply(str(getattr(run, "output", "") or ""), len(items))
@@ -136,7 +152,11 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
         except LlmBatchFormatError as first:
             logger.warning("llm_map batch reply malformed ({}); retrying once", first)
             retry_prompt = f"{prompt}\n\nYour previous reply was not a usable JSON array. Reply with ONLY the JSON array."
-            retry = await agent.run(retry_prompt, usage_limits=UsageLimits(request_limit=self._max_requests))
+            retry = await run_with_transient_retries(
+                lambda: agent.run(retry_prompt, usage_limits=UsageLimits(request_limit=self._max_requests)),
+                attempts=TRANSIENT_RETRY_ATTEMPTS,
+                label="llm_map retry",
+            )
             usage = usage.add(_usage_of(retry))
             outputs = parse_batch_reply(str(getattr(retry, "output", "") or ""), len(items))
             return LlmBatchResult(outputs=outputs, usage=usage)

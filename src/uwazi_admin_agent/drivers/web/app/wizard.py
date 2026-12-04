@@ -32,6 +32,7 @@ from uwazi_admin_agent.drivers.web import operation_gate
 from uwazi_admin_agent.drivers.web import review_page as _review_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web import task_page as _task_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web.run_service import (
+    GenerationIncomplete,
     clarify_prompt,
     create_and_generate,
     list_runs,
@@ -1220,6 +1221,18 @@ async def _do_generate(
             instance,
             f"Run {name!r} generated — the planning pass produced its suggestions.",
             type="positive",
+        )
+    except GenerationIncomplete as exc:
+        # The planning pass stopped early, but the rows it recorded ARE a
+        # reviewable table. The run stays "Ready" and the operator gets a
+        # WARNING naming what was kept — reporting "Generation failed" over a
+        # table full of processed entities was the reported contradiction.
+        _broadcast_notify(
+            instance,
+            f"Run {name!r} was created, but its planning pass stopped early.",
+            type="warning",
+            caption=str(exc),
+            multi_line=True,
         )
     except Exception as exc:  # noqa: BLE001
         _notify_error(instance, "Generation failed", str(exc))

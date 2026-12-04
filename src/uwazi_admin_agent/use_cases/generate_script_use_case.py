@@ -41,7 +41,12 @@ from loguru import logger
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.models import Model
 
-from uwazi_admin_agent.configuration import LLM_MAX_OUTPUT_TOKENS, MAX_LLM_CALLS
+from uwazi_admin_agent.configuration import (
+    LLM_MAX_OUTPUT_TOKENS,
+    MAX_LLM_CALLS,
+    TRANSIENT_RETRY_ATTEMPTS,
+    TRANSIENT_RETRY_BASE_SECONDS,
+)
 from uwazi_admin_agent.domain.generated_script import GeneratedScript
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
 from uwazi_admin_agent.use_cases.admin_agent_deps import AdminAgentDeps
@@ -54,6 +59,7 @@ from uwazi_admin_agent.use_cases.generation_stages import (
     tool_stage,
 )
 from uwazi_admin_agent.use_cases.instance_languages import fetch_instance_languages, system_prompt_with_languages
+from uwazi_admin_agent.use_cases.llm_call_retry import run_with_transient_retries
 from uwazi_admin_agent.use_cases.peek_file_tools import peek_entity_files, peek_file_text
 from uwazi_admin_agent.use_cases.script_budget import system_prompt_with_script_budget
 from uwazi_admin_agent.use_cases.segmentation_tools import peek_segmentation, peek_segmentation_by_entity
@@ -199,11 +205,20 @@ class GenerateScriptUseCase:
         # Fresh count for every turn: the refinement cap is per generation turn,
         # and a turn starts from a fresh conversation (no history replay).
         self._deps.benchmark_refinements_used = 0
-        run = await agent.run(
-            prompt,
-            deps=self._deps,
-            usage_limits=UsageLimits(request_limit=self._max_requests),
-            event_stream_handler=_stage_handler(on_stage),
+        # A transient provider failure (a 502, a read timeout, the server's own
+        # retry budget exhausted) is retried ONCE before the operator sees
+        # "Generation failed": the turn is long and expensive, and a single blip
+        # used to throw the whole authoring turn away.
+        run = await run_with_transient_retries(
+            lambda: agent.run(
+                prompt,
+                deps=self._deps,
+                usage_limits=UsageLimits(request_limit=self._max_requests),
+                event_stream_handler=_stage_handler(on_stage),
+            ),
+            attempts=TRANSIENT_RETRY_ATTEMPTS,
+            base_delay_seconds=TRANSIENT_RETRY_BASE_SECONDS,
+            label="script generation",
         )
         script = self._coerce_result(run)
         logger.info("generated script: lines={} preview={}", script.python_code.count("\n") + 1, script.python_code[:200])

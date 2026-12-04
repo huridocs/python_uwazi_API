@@ -22,6 +22,16 @@ class GenerateError(Exception):
     """Generation failed; the manifest is persisted as GENERATION_FAILED."""
 
 
+class GenerationIncomplete(Exception):
+    """The planning pass stopped early but kept usable rows.
+
+    Raised instead of :class:`GenerateError` when the failed pass left review
+    rows behind: the run stays ``planned`` (the table is real and reviewable),
+    and the caller shows a WARNING that says how far the pass got. Reporting the
+    same run as "Generation failed" contradicted the data the operator saw.
+    """
+
+
 class RevertVerificationError(Exception):
     """Revert succeeded but post-revert verification found mismatches."""
 
