@@ -553,7 +553,7 @@ def _render_question_control(state: dict[str, Any], question: str, answers: Guid
             min_height=140,
         )
     elif question == REVIEW_QUESTION:
-        ui.label("Go back to change any answer, or continue to validation with this prompt.").classes(
+        ui.label("Go back to change any answer, or continue to the AI check with this prompt.").classes(
             "text-body2 text-grey-7 q-mb-md"
         )
         ui.textarea(value=assembled_prompt(state)).classes("w-full font-mono").props(
