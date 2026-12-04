@@ -1091,3 +1091,60 @@ def test_a_refresh_updates_the_create_source(store: SqliteSuggestionStore) -> No
     )
     rows, _ = store.query("run1", SuggestionFilter())
     assert rows[0].source_shared_id == "src2"
+
+
+# --- summary_counts (the review header line) ---------------------------------
+
+
+def test_summary_counts_info_rows_are_neither_suggestions_nor_entities(store: SqliteSuggestionStore) -> None:
+    """An info-only table read "2 suggestions · 1 entities" before this.
+
+    An info row's sharedId is synthetic (``info-0``/``plan-summary``) and its
+    text is not a proposal, so neither figure may count it.
+    """
+    store.add_suggestions(
+        [
+            _suggestion(shared_id="info-0", op="info", property_name=None, proposed="Scope truncated"),
+            _suggestion(shared_id="info-0", op="info", property_name=None, proposed="detail"),
+        ]
+    )
+    assert store.summary_counts("run1", SuggestionFilter(limit=1000)) == (0, 0)
+
+
+def test_summary_counts_separates_proposals_from_outcome_entities(store: SqliteSuggestionStore) -> None:
+    """A skipped row names a real entity but is not a suggestion.
+
+    ``s1`` proposes an update; ``s2`` is excluded. The header must read
+    "1 suggestion · 2 entities", never "2 suggestions".
+    """
+    store.add_suggestions(
+        [
+            _suggestion(shared_id="s1", op="update", proposed="2025"),
+            _suggestion(shared_id="s2", op="skipped", property_name=None, proposed=None, match=None),
+        ]
+    )
+    assert store.summary_counts("run1", SuggestionFilter(limit=1000)) == (1, 2)
+
+
+def test_summary_counts_never_counts_holdout_rows_as_suggestions(store: SqliteSuggestionStore) -> None:
+    """Validation rows are score evidence: they are not work the operator can run."""
+    store.add_suggestions(
+        [
+            _suggestion(shared_id="s1", op="update", proposed="2025").model_copy(update={"is_validation": True}),
+        ]
+    )
+    assert store.summary_counts("run1", SuggestionFilter(limit=1000)) == (0, 1)
+
+
+def test_summary_counts_follows_the_filter(store: SqliteSuggestionStore) -> None:
+    """Both figures describe the FILTERED rows (the line is under a filter bar)."""
+    store.add_suggestions(
+        [
+            _suggestion(shared_id="s1", op="update", proposed="2025"),
+            _suggestion(shared_id="s2", op="skipped", property_name=None, proposed=None, match=None),
+        ]
+    )
+    skipped_only = SuggestionFilter(op=["skipped"], limit=1000)
+    assert store.summary_counts("run1", skipped_only) == (0, 1)
+    updates_only = SuggestionFilter(op=["update"], limit=1000)
+    assert store.summary_counts("run1", updates_only) == (1, 1)

@@ -548,6 +548,41 @@ class ReadsMixin:
         )
         return [(str(row["shared_id"]), row["language"]) for row in rows]
 
+    def summary_counts(self, run_id: str, f: SuggestionFilter) -> tuple[int, int]:
+        """``(suggestions, entities)`` over one filter, computed in SQL.
+
+        The review header's one line reads "N suggestions · M entities"; the two
+        figures come from the SAME filtered rows, so they can never describe
+        different moments:
+
+        * suggestions are WRITE proposals only — ``info``/``matched``/``skipped``
+          are outcomes, not suggestions, and holdout rows are never applied;
+        * entities are distinct REAL entities — an ``info`` row's synthetic
+          ``shared_id`` (``info-0``/``plan-summary``) is not an entity, while a
+          skipped/matched/validation row still belongs to one.
+
+        Counting ``info`` rows as both suggestions and entities is what produced
+        "2 suggestions · 1 entity" over an info-only table. Paging is ignored.
+        """
+        where, params = build_where(f, run_id)
+        display_only = sorted(DISPLAY_ONLY_OPS)
+        placeholders = ", ".join("?" for _ in display_only)
+        rows = self._query(
+            f"""
+            SELECT
+                COALESCE(SUM(
+                    CASE WHEN is_validation = 0 AND op NOT IN ({placeholders}) THEN 1 ELSE 0 END
+                ), 0) AS suggestions,
+                COUNT(DISTINCT CASE WHEN op != ? THEN shared_id END) AS entities
+              FROM suggestion
+             WHERE {where}
+            """,
+            [*display_only, INFO_OP, *params],
+        )
+        if not rows:
+            return 0, 0
+        return int(rows[0]["suggestions"] or 0), int(rows[0]["entities"] or 0)
+
     def counts(self, run_id: str) -> dict[str, int]:
         """The review header's counters: entities per status (SQL-side group-bys).
 

@@ -578,6 +578,18 @@ def _selection(value: str | list[str] | tuple[str, ...] | None) -> list[str] | N
     return list(value)
 
 
+def review_summary_label(suggestions: int, entities: int) -> str:
+    """The review header's "N suggestions · M entities" line (pure).
+
+    The two figures are computed from the same filtered rows by the store, so
+    this helper only formats them — and pluralizes correctly: "1 suggestion"
+    over a single-row table used to read "1 suggestions".
+    """
+    suggestions_text = "suggestion" if int(suggestions) == 1 else "suggestions"
+    entities_text = "entity" if int(entities) == 1 else "entities"
+    return f"{int(suggestions):,} {suggestions_text} · {int(entities):,} {entities_text}"
+
+
 def filter_options(
     labels: dict[str, str],
     counts: dict[str, int],

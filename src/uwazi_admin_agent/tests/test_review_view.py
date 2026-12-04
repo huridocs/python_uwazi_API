@@ -25,6 +25,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     pending_suboperation_count,
     property_heading,
     review_sort_pagination,
+    review_summary_label,
     row_neighbours,
     run_confirmation,
     run_status,
@@ -568,3 +569,9 @@ def test_row_neighbours_hides_the_next_at_the_last_row() -> None:
 
 def test_row_neighbours_never_wraps_a_missing_current_row() -> None:
     assert row_neighbours([("a", None), ("b", None)], ("missing", None)) == (None, None)
+
+
+def test_review_summary_label_pluralizes_and_groups_thousands() -> None:
+    assert review_summary_label(1, 1) == "1 suggestion · 1 entity"
+    assert review_summary_label(0, 154) == "0 suggestions · 154 entities"
+    assert review_summary_label(10001, 10000) == "10,001 suggestions · 10,000 entities"

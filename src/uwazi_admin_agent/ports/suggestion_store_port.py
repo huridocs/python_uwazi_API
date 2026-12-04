@@ -382,6 +382,25 @@ class SuggestionStorePort(ABC):
         ...
 
     @abstractmethod
+    def summary_counts(self, run_id: str, f: SuggestionFilter) -> tuple[int, int]:
+        """``(suggestions, entities)`` for the review header over ONE filter.
+
+        Both numbers describe the SAME row universe so the line cannot
+        contradict itself:
+
+        - ``suggestions`` counts rows that actually propose something: write
+          operations only (``info``/``matched``/``skipped`` are outcomes, not
+          proposals), and never holdout evidence rows (those are never applied).
+        - ``entities`` counts the DISTINCT real entities among every matching
+          row except ``info``: a skipped/matched/validation row still names a
+          real entity, while an ``info`` row's ``shared_id`` is synthetic
+          (``info-0``/``plan-summary``) and is not an entity at all.
+
+        Both ignore limit/offset (a header counts the whole filtered set).
+        """
+        ...
+
+    @abstractmethod
     def mark_applied_reverted(self, run_id: str) -> int:
         """Mark every APPLIED row of ``run_id`` REVERTED; return how many moved.
 

@@ -60,6 +60,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     property_filter_options,
     range_between,
     review_sort_pagination,
+    review_summary_label,
     run_button_label,
     run_confirmation,
     select_all_label,
@@ -75,6 +76,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
     get_drift_state,
     get_filter_counts,
     get_operation_rows,
+    get_review_summary,
     get_run,
     get_selection_rows,
     get_table_update_time,
@@ -1776,13 +1778,18 @@ def _schedule_drift_check(state: dict[str, Any]) -> None:
 
 
 def _render_summary(state: dict[str, Any]) -> None:
-    """Paint the card's summary over the CURRENT filter (pure-ish).
+    """Paint the card's summary over the CURRENT filter.
 
-    "N suggestions · M entities" has to describe the filtered list, not the
-    run's absolute totals: the entity count is the table's own total, and the
-    suggestion count is the same op facet the Operation filter uses (summed
-    over the selected operations, or over all of them). Counting through one
-    existing faceted query avoids loading every row just for a number.
+    "N suggestions · M entities" describes the filtered list, and both figures
+    come from ONE store query over the same rows, so they cannot disagree:
+
+    - a suggestion is a row that actually proposes a write (an ``info`` row,
+      a ``matched``/``skipped`` outcome and a holdout row are not proposals);
+    - an entity is a distinct REAL entity — an ``info`` row's synthetic
+      ``shared_id`` is not one, while an excluded/matched entity still is.
+
+    Counting ``info`` rows (and summing per-op facet counts that included them)
+    is what made an info-only table read "2 suggestions · 1 entities".
     """
     # The performance line lives OUTSIDE this holder (always visible, at the top
     # of the page) but it is refreshed here so the score and the summary are
@@ -1792,15 +1799,15 @@ def _render_summary(state: dict[str, Any]) -> None:
     if label is None or label.is_deleted:
         return
     try:
-        counts = get_filter_counts(page_instance_url(), state["run_id"], _current_filter(state, limit=100000))
+        suggestions, entities = get_review_summary(
+            page_instance_url(),
+            state["run_id"],
+            _current_filter(state, limit=100000),
+        )
     except Exception:  # noqa: BLE001 — a summary failure must not break the table
         logger.exception("could not count the filtered suggestions")
-        counts = {}
-    op_counts = counts.get("op", {})
-    selected_ops = [str(op) for op in (state.get("op") or [])]
-    suggestions = sum(op_counts.get(op, 0) for op in selected_ops) if selected_ops else sum(op_counts.values())
-    entities = int(state.get("total") or 0)
-    label.text = f"{suggestions:,} suggestions · {entities:,} entities"
+        return
+    label.text = review_summary_label(suggestions, entities)
 
 
 def _reset_global_selection(state: dict[str, Any]) -> None:

@@ -79,6 +79,16 @@ def get_suggestion_counts(url: str, run_id: str) -> dict[str, int]:
     return build_suggestion_store(url).counts(run_id)
 
 
+def get_review_summary(url: str, run_id: str, f: SuggestionFilter) -> tuple[int, int]:
+    """``(suggestions, entities)`` for the review header over one filter.
+
+    Both figures come from the same filtered rows (see the store's
+    ``summary_counts``): info rows are neither a suggestion nor an entity, and a
+    skipped/matched/validation row names a real entity without being a proposal.
+    """
+    return build_suggestion_store(url).summary_counts(run_id, f)
+
+
 def get_suggestion_properties(url: str, run_id: str) -> list[str]:
     """Return the distinct property names in a set (the property dropdown)."""
     return build_suggestion_store(url).property_names(run_id)
