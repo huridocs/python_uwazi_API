@@ -323,3 +323,33 @@ def test_a_sub_operation_context_marks_the_value_the_operator_verifies() -> None
     assert payload["context"] == sub.context
     assert '<mark class="context-hit">2025</mark>' in payload["context_html"]
     assert payload["context_html"].count("<mark") == 1
+    assert payload["context_note"] == ""
+
+
+def test_a_pdf_spacing_artifact_still_highlights_the_code() -> None:
+    """``A /HRC/48/9`` in the source, ``A/HRC/48/9`` in the proposal (issue #30)."""
+    sub = _sub(
+        id=12,
+        property_name="document_ref__no_",
+        proposed_value="A/HRC/48/9",
+        current_value=None,
+        context="[page 1] A /HRC/48/9 United Nations General Assembly",
+    )
+    payload = view.suboperation_row(sub, checked=False, in_place=False)
+
+    assert '<mark class="context-hit">A /HRC/48/9</mark>' in payload["context_html"]
+    assert payload["context_note"] == ""
+
+
+def test_an_unlocatable_proposal_says_so_instead_of_silently_not_marking() -> None:
+    sub = _sub(
+        id=13,
+        property_name="document_ref__no_",
+        proposed_value="A/HRC/48/9",
+        current_value=None,
+        context="A passage that does not quote the code",
+    )
+    payload = view.suboperation_row(sub, checked=False, in_place=False)
+
+    assert "<mark" not in payload["context_html"]
+    assert payload["context_note"].startswith("Suggested value not found")

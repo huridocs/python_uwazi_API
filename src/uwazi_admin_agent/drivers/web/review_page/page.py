@@ -205,6 +205,7 @@ tr:hover .row-actions { visibility:visible; }
 .sub-proposed { max-height:8em; overflow-y:auto; color:var(--uw-ink); }
 .sub-values { display:flex; flex-wrap:wrap; gap:4px; }
 .sub-item-context { margin-top:8px; }
+.sub-item-context-note { margin-top:4px; font-size:11px; line-height:1.4; color:#b45309; }
 .sub-item-context .sub-value-label { display:block; margin-bottom:2px; }
 .sub-item-note { margin-top:6px; font-size:11px; color:var(--uw-ink-muted); }
 @media (max-width: 900px) {

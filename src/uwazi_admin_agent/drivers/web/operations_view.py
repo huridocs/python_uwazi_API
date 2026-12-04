@@ -23,7 +23,10 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
-from uwazi_admin_agent.domain.context_highlight import highlight_context
+from uwazi_admin_agent.domain.context_highlight import (
+    build_context_highlight,
+    suggestion_context_note,
+)
 from uwazi_admin_agent.domain.metadata_diff import render_property_value
 from uwazi_admin_agent.domain.relationship_values import (
     RELATIONSHIP_TYPE,
@@ -549,16 +552,22 @@ def suboperation_row(
                     proposal_labels.append(label)
         decisions = [{"label": label, "accepted": label in selected} for label in proposal_labels]
         extra_selection = ", ".join(label for label in selected if label not in set(proposal_labels))
+    context_text = _evidence_text(sub)
+    context_highlight = build_context_highlight(context_text, [sub.proposed_value, sub.current_value])
     return {
         "id": sub.id,
         "key": f"sub-{sub.id}",
         "label": sub_label(sub, labels),
         "caption": sub_caption(sub, labels),
-        "context": _evidence_text(sub),
+        "context": context_text,
         # The same evidence as safe HTML with the suggested/current value
         # marked (and a long passage windowed around the first hit): the
         # operator verifies a value by spotting it, not by scanning a page.
-        "context_html": highlight_context(_evidence_text(sub), [sub.proposed_value, sub.current_value]),
+        "context_html": context_highlight.html,
+        # When the proposal could not even be found with the spacing-tolerant
+        # match, say so: a silently unmarked passage is indistinguishable from a
+        # broken highlighter, and the operator must read this one by hand.
+        "context_note": suggestion_context_note(context_highlight, sub.proposed_value),
         "name": sub.property_name or "",
         "language": sub.language or "",
         "lang": sub.language,
