@@ -10,7 +10,6 @@ from loguru import logger
 from nicegui import background_tasks, context, ui
 
 from uwazi_admin_agent.configuration import REVIEW_PAGE_SIZE
-from uwazi_admin_agent.domain.drift import DriftStatus
 from uwazi_admin_agent.domain.relationship_values import RELATIONSHIP_TYPE
 from uwazi_admin_agent.domain.suggestion import (
     CREATE_OPS,
@@ -47,6 +46,8 @@ from uwazi_admin_agent.drivers.web.operations_view import (
     sub_refs,
 )
 from uwazi_admin_agent.drivers.web.review_view import (
+    DRIFT_CHECK_HINT,
+    DRIFT_SYNC_TOOLTIP,
     OP_LABELS,
     STATUS_COLORS,
     drift_banner_text,
@@ -220,19 +221,8 @@ def _apply_drift_state(
         dot.style(f"background: {_DRIFT_DOT_COLORS.get(key, 'var(--uw-ink-muted)')};")
     tooltip = state.get("_drift_tooltip")
     if tooltip is not None and not tooltip.is_deleted:
-        tooltip.text = full_text
+        tooltip.text = full_text + "\n" + DRIFT_CHECK_HINT
         tooltip.update()
-    # Drift is the only verdict with an action attached: the table is out of
-    # date, so the header offers the sync that fixes it.
-    _set_drift_sync_visibility(state, stored is not None and stored.status is DriftStatus.DRIFTED and not syncing)
-
-
-def _set_drift_sync_visibility(state: dict[str, Any], visible: bool) -> None:
-    """Show/hide the header's Sync button (the drifted state's remedy)."""
-    button = state.get("_drift_sync_button")
-    if button is None or button.is_deleted:
-        return
-    button.set_visibility(bool(visible))
 
 
 def _backup_dates_for(rows: list[Any], run_id: str, url: str) -> dict[str, Any]:
@@ -721,7 +711,7 @@ def _paint_run_claim(state: dict[str, Any], claim: Any) -> None:
         _paint_claim_badge(state, claim)
     elif was_busy:
         _refresh_run_badge(state)
-    for key in ("_update_table_item", "_drift_sync_button"):
+    for key in ("_drift_sync_button",):
         control = state.get(key)
         if control is not None and not control.is_deleted:
             control.set_enabled(not busy)
@@ -1019,28 +1009,30 @@ def _discard_sub_clicked(state: dict[str, Any], args: Any) -> None:
 
 
 def _drift_banner(state: dict[str, Any]) -> None:
-    """The card header's sync readout: "● Up to date · checked 13:40".
+    """The card header's sync readout: "● 2 new entities — sync with Uwazi".
 
     It renders the STORED verdict immediately and ALWAYS starts a fresh check:
     entering the page is the moment the operator needs to know whether the
-    list still matches Uwazi. The drifted state grows a small Sync button at
-    the end of the same line — the verdict's remedy next to the warning.
+    list still matches Uwazi. Clicking the status/dot runs another check; the
+    always-visible sync icon beside it re-reads the table from Uwazi. Both
+    actions are disabled while the run is claimed.
     """
     with ui.row().classes("items-center gap-2 no-wrap sync-status"):
-        state["_drift_icon"] = ui.element("span").classes("sync-dot")
-        state["_drift_label"] = ui.label(drift_compact_label("unknown")).classes("sync-label")
+        state["_drift_icon"] = ui.element("span").classes("sync-dot cursor-pointer")
+        state["_drift_label"] = ui.label(drift_compact_label("unknown")).classes("sync-label cursor-pointer")
         with state["_drift_label"]:
             state["_drift_tooltip"] = ui.tooltip("")
+        state["_drift_icon"].on("click", lambda: _drift_check_clicked(state))
+        state["_drift_label"].on("click", lambda: _drift_check_clicked(state))
         state["_drift_sync_button"] = (
             ui.button(
-                "Sync with Uwazi",
                 icon="sync",
                 on_click=lambda: _sync_now_clicked(state),
             )
-            .props("unelevated no-caps color=primary size=md")
+            .props("flat round dense color=grey-9")
             .classes("sync-button")
+            .tooltip(DRIFT_SYNC_TOOLTIP)
         )
-        state["_drift_sync_button"].set_visibility(False)
 
     stored = get_drift_state(page_instance_url(), state["run_id"])
     in_flight = _operation_in_flight(state)
@@ -1050,6 +1042,11 @@ def _drift_banner(state: dict[str, Any]) -> None:
     # runs in the background — the page renders the stored verdict meanwhile.
     if not in_flight:
         background_tasks.create(_check_drift_now(state, notify=False, client=context.client))
+
+
+def _drift_check_clicked(state: dict[str, Any]) -> None:
+    """The status/dot click: run a fresh drift check (never writes Uwazi)."""
+    background_tasks.create(_check_drift_now(state, notify=True, client=context.client))
 
 
 def _sync_now_clicked(state: dict[str, Any]) -> None:
@@ -2462,11 +2459,8 @@ def _set_drift_error(state: dict[str, Any], text: str) -> None:
         dot.style("background: var(--uw-emphasis);")
     tooltip = state.get("_drift_tooltip")
     if tooltip is not None and not tooltip.is_deleted:
-        tooltip.text = text
+        tooltip.text = text + "\n" + DRIFT_CHECK_HINT
         tooltip.update()
-    # A failed check proves nothing about the table's currency, so the sync
-    # action stays hidden until a check actually reports drift.
-    _set_drift_sync_visibility(state, False)
 
 
 def _sub_of(state: dict[str, Any], args: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -2766,7 +2760,7 @@ async def _update_table_now(state: dict[str, Any], client: Any) -> None:
         with client:
             ui.notify("Not logged in to Uwazi", type="negative")
         return
-    item = state.get("_update_table_item")
+    item = state.get("_drift_sync_button")
     # Syncing only READS Uwazi, so it takes no write gate: another run's write
     # pass must neither block it nor be blocked by it. It still takes this
     # run's claim, so the same run cannot be synced and Run at once.

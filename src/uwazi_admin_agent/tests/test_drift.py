@@ -12,7 +12,9 @@ from uwazi_admin_agent.domain.drift import (
     max_live_edit_date,
 )
 from uwazi_admin_agent.drivers.web.review_view import (
+    DRIFT_CHECK_HINT,
     DRIFT_STATUS_COLORS,
+    DRIFT_SYNC_TOOLTIP,
     drift_banner_text,
     drift_banner_time,
     drift_text_classes,
@@ -177,6 +179,13 @@ def test_banner_texts() -> None:
 def test_banner_time_formats() -> None:
     assert drift_banner_time(None) == ""
     assert drift_banner_time(datetime(2026, 1, 1, 9, 5, tzinfo=timezone.utc)) == " · checked 09:05"
+
+
+def test_the_header_actions_explain_themselves() -> None:
+    """Drift/sync live beside the header status, not in a menu: their wording says so."""
+    assert "Sync with Uwazi" in DRIFT_SYNC_TOOLTIP
+    assert "never applies suggestions" in DRIFT_SYNC_TOOLTIP
+    assert "check for drift" in DRIFT_CHECK_HINT
 
 
 def test_report_revert_of_a_delete_is_not_drift() -> None:

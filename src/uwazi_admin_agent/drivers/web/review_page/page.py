@@ -43,7 +43,6 @@ from uwazi_admin_agent.drivers.web.theme import install_theme
 from .core import (
     _STATUS_LABELS,
     _change_table,
-    _check_drift_now,
     _discard_from_state,
     _drift_banner,
     _performance_row,
@@ -425,7 +424,8 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
     It holds the search toggle, the filters toggle, the run's prompt and
     script, the performance banner, and the way back to the tasks list. The
     controls that act on the table (expand/collapse, pagination) live in the
-    card where the table is. The targeted instance is NOT here: it sits in the
+    card where the table is, and the drift check/sync actions live beside the
+    header's drift status. The targeted instance is NOT here: it sits in the
     top bar (:func:`instance_badge`), where two open windows can be told apart
     without opening a menu.
     """
@@ -449,19 +449,6 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
                 "speed",
                 "Show performance",
                 lambda: _toggle_performance(state),
-            )
-            check_drift_item, _check_drift_label = _menu_item(
-                "sync",
-                "Check drift",
-                lambda: background_tasks.create(_check_drift_now(state, client=context.client)),
-            )
-            check_drift_item.tooltip(
-                "Check whether the entities in this table were edited (or their files changed) in Uwazi since "
-                "the table was built. It never writes anything. On a template larger than Uwazi's 10,000-hit "
-                "search window it checks the most recently edited entities and says so."
-            )
-            state["_update_table_item"], state["_update_table_menu_label"] = _menu_item(
-                "cloud_sync", "Sync with Uwazi", lambda: _update_table_clicked(state)
             )
             ui.separator()
             _menu_item(
@@ -533,8 +520,8 @@ def _clear_search(state: dict[str, Any]) -> None:
 
 
 def _update_table_clicked(state: dict[str, Any]) -> None:
-    """Start the Uwazi sync from the menu, with the menu item disabled while it runs."""
-    item = state.get("_update_table_item")
+    """Start the Uwazi sync from the header icon, disabling it while it runs."""
+    item = state.get("_drift_sync_button")
     if item is not None and not item.is_deleted:
         item.disable()
     background_tasks.create(_update_table_now(state, client=context.client))

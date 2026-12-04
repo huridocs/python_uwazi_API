@@ -945,6 +945,17 @@ DRIFT_STATUS_COLORS: dict[str, str] = {
 # reads as a full template comparison; the tooltip keeps the whole sentence.
 DRIFT_LIMITED_MARKER: str = "limited check:"
 
+# The always-visible header sync action's tooltip. It says what the click does
+# and — because the table is a projection — that it cannot write anything.
+DRIFT_SYNC_TOOLTIP: str = (
+    "Sync with Uwazi — re-read the entities and rebuild this table from the current script. "
+    "It never applies suggestions."
+)
+
+# The status/dot is clickable; the tooltip points that out rather than leaving
+# the check hidden behind a control the operator has to discover.
+DRIFT_CHECK_HINT: str = "Click to check for drift now."
+
 
 def drift_compact_label(status: str, detail: str | None = None) -> str:
     """The header's short drift label for one verdict (pure).
