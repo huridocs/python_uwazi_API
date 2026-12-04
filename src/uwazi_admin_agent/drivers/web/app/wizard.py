@@ -15,6 +15,11 @@ from uwazi_admin_agent.configuration import (
     WIZARD_DEFAULT_AI_ALLOWANCE,
 )
 from uwazi_admin_agent.domain.allowance_note import allowance_note_to_user_block
+from uwazi_admin_agent.domain.entity_dates import (
+    EntityDateScope,
+    append_entity_date_scope,
+    date_range_label,
+)
 from uwazi_admin_agent.domain.guided_task import (
     GOAL_CUSTOM,
     GOAL_DESCRIPTIONS,
@@ -78,6 +83,9 @@ def _wizard_path(state: dict[str, Any]) -> list[tuple[str, str]]:
         steps.append(("custom", "Custom task"))
     else:
         steps.append(("guided", "Questions"))
+    # The date scope applies to EVERY task type: it bounds the entities the
+    # generated task processes, not the wording of one flow.
+    steps.append(("dates", "Entity dates"))
     # The test set exists ONLY for a guided fill-a-property flow: there is no
     # measured property (and no label) to score otherwise.
     if _validation_goal(state) == GOAL_FILL:
@@ -122,6 +130,9 @@ def _new_task_wizard() -> None:
             state["_stepper"] = stepper
             _wizard_step_task(state, stepper, dialog)
             _wizard_step_guided(state, dialog)
+            # The date scope is captured before the test set so the sample is
+            # drawn from the same entity population the task will process.
+            _wizard_step_dates(state, stepper, dialog)
             # The test set is defined BEFORE the two AI steps: the allowance and
             # the prompt-understanding questions both depend on what the score
             # will measure, not the other way round.
@@ -244,7 +255,7 @@ def _custom_prompt_next(state: dict[str, Any]) -> None:
 
 
 def _advance_with_prompt(state: dict[str, Any], prompt: str, stepper: Any) -> None:
-    """Store ``prompt`` and advance to the test-set step, dropping stale clarifications.
+    """Store ``prompt`` and advance to the entity-date step, dropping stale clarifications.
 
     A guided prompt or an edited custom request invalidates the clarifications
     that answered the previous wording.
@@ -257,15 +268,12 @@ def _advance_with_prompt(state: dict[str, Any], prompt: str, stepper: Any) -> No
     state["final_prompt"] = state.get("validated_prompt") or prompt
     state["_validation_done"] = False
     _render_validate_idle(state, state["_validate_container"])
-    # The test set comes FIRST, then the AI allowance, then the AI check: the
-    # allowance and the clarification questions are tailored to the score the
-    # operator chose to measure. Only a fill-a-property flow HAS a test set —
-    # there is no label to score against when the task creates entities or runs
-    # a custom rule, so those walk straight past the step. Rebuild the content
-    # HERE (not only at build time) so it follows the goal just chosen.
+    # The date scope comes FIRST (it bounds the whole task), then the test set
+    # (fill flow only), then the AI allowance and the AI check. Rebuild the
+    # test-set content HERE (not only at build time) so it follows the goal.
     _render_test_set_step(state)
     _sync_test_set_step(state)
-    stepper.set_value("test_set" if _validation_goal(state) == GOAL_FILL else "caps")
+    stepper.set_value("dates")
 
 
 def _sync_test_set_step(state: dict[str, Any]) -> None:
@@ -322,6 +330,93 @@ def _wizard_step_guided(state: dict[str, Any], dialog: Any) -> None:
         on_back=lambda: _guided_back_to_goal(state),
         on_free_text=lambda: _guided_switch_to_free_text(state),
     )
+
+
+def _wizard_step_dates(state: dict[str, Any], stepper: Any, dialog: Any) -> None:
+    """The task's entity-date scope, captured before the test set and the AI steps.
+
+    This is TASK SCOPING, not a review-table filter: the chosen windows are
+    persisted on the run and applied to every entity discovery, so the generated
+    task processes only the selected population — on the first generation, on a
+    retry, on "Sync with Uwazi", and in the scoring pass.
+    """
+    with ui.step(name="dates", title="Entity dates", icon="date_range"):
+        ui.label("Which entities should this task process?").classes("text-h6 q-mb-sm")
+        ui.label(
+            "Pick a period based on when entities were added to Uwazi and/or when they were last modified. "
+            "Leave a window empty to keep that side open; both windows apply together."
+        ).classes("text-body2 text-grey-7 q-mb-md")
+        with ui.row().classes("w-full gap-4 wrap"):
+            _wizard_date_field(state, "date_added", "Date added")
+            _wizard_date_field(state, "date_modified", "Date modified")
+        ui.label(
+            "The generated task only discovers entities inside these UTC days (inclusive). A test set is drawn "
+            "from the same population."
+        ).classes("text-caption text-grey-7 q-mt-sm")
+        with ui.row().classes("q-mt-lg w-full justify-between"):
+            ui.button("Cancel", on_click=lambda: dialog.close()).props("flat no-caps").classes("uw-btn-ghost")
+            ui.button("Back", on_click=lambda: _wizard_dates_back(state)).props("flat no-caps").classes("uw-btn-ghost")
+            ui.button("Next", icon="arrow_forward", on_click=lambda: _wizard_dates_next(state, stepper)).props(
+                "unelevated no-caps color=primary"
+            )
+
+
+def _wizard_date_field(state: dict[str, Any], key: str, caption: str) -> None:
+    """One wizard date window: a button showing the range and a calendar menu."""
+    current = state.get(key) or None
+    with ui.element("div").classes("filter-box").style("width:280px"):
+        ui.label(caption).classes("filter-caption")
+        with (
+            ui.button(date_range_label(current), icon="date_range")
+            .props("flat dense no-caps text-color=grey-9")
+            .classes("filter-select w-full") as button
+        ):
+            with ui.menu().classes("q-pa-sm"):
+                picker = ui.date(
+                    value=current,
+                    on_change=lambda event, k=key: _set_wizard_date(state, k, event.value),
+                ).props("range minimal")
+                ui.button("Clear", icon="clear", on_click=lambda k=key: _clear_wizard_date(state, k)).props(
+                    "flat dense no-caps v-close-popup"
+                )
+        state[f"_wizard_{key}_button"] = button
+        state[f"_wizard_{key}_picker"] = picker
+
+
+def _set_wizard_date(state: dict[str, Any], key: str, value: Any) -> None:
+    """Store one picked day/range and update the button label (pure-ish)."""
+    if isinstance(value, str) and value.strip():
+        value = {"from": value.strip(), "to": value.strip()}
+    state[key] = value if isinstance(value, dict) and (value.get("from") or value.get("to")) else None
+    button = state.get(f"_wizard_{key}_button")
+    if button is not None and not button.is_deleted:
+        button.text = date_range_label(state[key])
+
+
+def _clear_wizard_date(state: dict[str, Any], key: str) -> None:
+    """Drop one wizard date window (the menu's Clear action)."""
+    picker = state.get(f"_wizard_{key}_picker")
+    if picker is not None and not picker.is_deleted:
+        picker.value = None
+    state[key] = None
+    button = state.get(f"_wizard_{key}_button")
+    if button is not None and not button.is_deleted:
+        button.text = date_range_label(None)
+
+
+def _wizard_date_scope(state: dict[str, Any]) -> EntityDateScope | None:
+    """The dates chosen on the wizard's step as a persisted scope (pure)."""
+    return EntityDateScope.from_selection(state.get("date_added"), state.get("date_modified"))
+
+
+def _wizard_dates_back(state: dict[str, Any]) -> None:
+    """Back from the date scope: the screen that produced the prompt."""
+    _wizard_back_to_prompt_step(state)
+
+
+def _wizard_dates_next(state: dict[str, Any], stepper: Any) -> None:
+    """Continue to the test set (fill flow only) or straight to the AI allowance."""
+    stepper.set_value("test_set" if _validation_goal(state) == GOAL_FILL else "caps")
 
 
 def _wizard_step_validate(state: dict[str, Any], stepper: Any, dialog: Any) -> None:
@@ -544,6 +639,10 @@ def _refresh_generate_prompt(state: dict[str, Any]) -> None:
     here, so the text the operator reviews is exactly the text that is sent.
     """
     state["final_prompt"] = state.get("validated_prompt") or state.get("_prompt_base") or state.get("prompt") or ""
+    # The date scope is appended here, not earlier: validation rewriting the
+    # prompt must not erase it, and changing the dates on the step must replace
+    # the existing block instead of stacking a second one.
+    state["final_prompt"] = append_entity_date_scope(state["final_prompt"], _wizard_date_scope(state))
     display = state.get("_generate_prompt_display")
     if display is not None:
         display.value = state["final_prompt"]
@@ -647,8 +746,8 @@ def _validation_mode_changed(state: dict[str, Any], value: Any) -> None:
 
 
 def _wizard_validation_back(state: dict[str, Any]) -> None:
-    """Back from the test set: the screen that produced the prompt precedes it."""
-    _wizard_back_to_prompt_step(state)
+    """Back from the test set: the entity-date step precedes it."""
+    state["_stepper"].set_value("dates")
 
 
 def _wizard_validation_next(state: dict[str, Any], stepper: Any) -> None:
@@ -969,11 +1068,11 @@ def _sync_caps_fields(state: dict[str, Any]) -> None:
 
 
 def _wizard_caps_back(state: dict[str, Any]) -> None:
-    """Back from the AI allowance: the test set (fill flow only) or the prompt."""
+    """Back from the AI allowance: the test set (fill flow only) or the date scope."""
     if _validation_goal(state) == GOAL_FILL:
         state["_stepper"].set_value("test_set")
         return
-    _wizard_back_to_prompt_step(state)
+    state["_stepper"].set_value("dates")
 
 
 def _wizard_step_generate(state: dict[str, Any], dialog: Any, stepper: Any) -> None:
@@ -1021,6 +1120,11 @@ def _render_generate_settings(state: dict[str, Any]) -> None:
             ui.label("AI allowance: none — the task must compute its values from the data itself").classes(
                 "text-body2 text-grey-8"
             )
+        scope = _wizard_date_scope(state)
+        if scope is None:
+            ui.label("Entity dates: any date").classes("text-body2 text-grey-8")
+        else:
+            ui.label(f"Entity dates: {scope.summary_label()} (UTC)").classes("text-body2 text-grey-8")
         config = _wizard_validation_config(state)
         if config is None or str(getattr(config, "mode", "none")) == "none":
             ui.label("Test set: none — the task will not be scored").classes("text-body2 text-grey-8")
@@ -1042,6 +1146,7 @@ def _start_generation(
     claimed: bool = False,
     budget: LlmBudget | None = None,
     validation_config: Any | None = None,
+    entity_dates: EntityDateScope | None = None,
 ) -> None:
     """Register the in-flight placeholder + notification and launch generation.
 
@@ -1077,6 +1182,7 @@ def _start_generation(
             budget,
             notification,
             validation_config,
+            entity_dates,
         ),
         name=f"generate {name}",
     )
@@ -1093,7 +1199,14 @@ def _wizard_generate(state: dict[str, Any], dialog: Any) -> None:
     budget = _wizard_budget(state)
     final_prompt = state.get("final_prompt") or prompt
     dialog.close()
-    _confirm_generation(name, prompt, final_prompt, budget, validation_config=_wizard_validation_config(state))
+    _confirm_generation(
+        name,
+        prompt,
+        final_prompt,
+        budget,
+        validation_config=_wizard_validation_config(state),
+        entity_dates=_wizard_date_scope(state),
+    )
 
 
 def _script_caps_model() -> str:
@@ -1155,6 +1268,7 @@ def _confirm_generation(
     validated_prompt: str | None,
     budget: LlmBudget,
     validation_config: Any | None = None,
+    entity_dates: EntityDateScope | None = None,
 ) -> None:
     """A plain go/no-go confirm, then launch generation.
 
@@ -1183,6 +1297,7 @@ def _confirm_generation(
         validated_prompt=validated_prompt,
         budget=budget,
         validation_config=validation_config,
+        entity_dates=entity_dates,
     )
 
 
@@ -1196,6 +1311,7 @@ async def _do_generate(
     budget: LlmBudget | None = None,
     notification: Any = None,
     validation_config: Any | None = None,
+    entity_dates: EntityDateScope | None = None,
 ) -> None:
     def _on_stage(stage: str) -> None:
         """Publish the generation stage on the run's claim.
@@ -1222,6 +1338,7 @@ async def _do_generate(
                 budget,
                 on_stage=_on_stage,
                 validation_config=validation_config,
+                entity_dates=entity_dates,
             ),
         )
         _broadcast_notify(

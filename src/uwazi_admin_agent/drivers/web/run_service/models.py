@@ -78,6 +78,7 @@ class RunDetail:
     # still hands its settings on.
     llm_budget: LlmBudget | None = None
     validation_config: Any | None = None
+    entity_dates: Any | None = None
 
 
 @dataclass(frozen=True)

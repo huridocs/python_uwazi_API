@@ -17,6 +17,7 @@ from uwazi_admin_agent.configuration import (
     DUMMY_LANGUAGE,
     TRANSIENT_RETRY_BASE_SECONDS,
 )
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.generated_script import GeneratedScript
 from uwazi_admin_agent.domain.generation_outcome import plan_failure_outcome
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
@@ -157,6 +158,7 @@ async def create_and_generate(
     budget: LlmBudget | None = None,
     on_stage: Callable[[str], None] | None = None,
     validation_config: Any | None = None,
+    entity_dates: EntityDateScope | None = None,
 ) -> None:
     """Run the WHOLE task creation under one memory watchdog.
 
@@ -179,6 +181,7 @@ async def create_and_generate(
             budget,
             on_stage=on_stage,
             validation_config=validation_config,
+            entity_dates=entity_dates,
         )
     finally:
         watchdog.stop()
@@ -195,6 +198,7 @@ async def _create_and_generate(
     budget: LlmBudget | None = None,
     on_stage: Callable[[str], None] | None = None,
     validation_config: Any | None = None,
+    entity_dates: EntityDateScope | None = None,
 ) -> None:
     """Write the prompt + active-run pointer, then generate the script + the table.
 
@@ -243,6 +247,9 @@ async def _create_and_generate(
         # Planning an existing (e.g. imported) task does not make the planner its
         # creator: carry the recorded author forward (None for legacy runs).
         created_by = pending.created_by
+        if entity_dates is None:
+            # Re-planning an existing task keeps its scope (retry/sync/import).
+            entity_dates = pending.entity_dates
     # The holdout is resolved and frozen BEFORE the generation turn: sampling
     # reads the instance once, and from the moment the set exists every
     # authoring read through build_runtime excludes those entities. AFTER the
@@ -258,7 +265,7 @@ async def _create_and_generate(
         try:
             from .validation import build_validation_set
 
-            frozen = await build_validation_set(url, name, validation_config, user, password)
+            frozen = await build_validation_set(url, name, validation_config, user, password, entity_dates=entity_dates)
             if frozen is None:
                 logger.info(
                     "no validation set built for run {} (property {!r}): running without a score",
@@ -335,6 +342,7 @@ async def _create_and_generate(
             error_step="generate",
             llm_budget=budget,
             validation_config=_config_dict(validation_config),
+            entity_dates=entity_dates,
         )
         runtime.backup_store.save_manifest(name, manifest)
         raise GenerateError(message) from exc
@@ -355,6 +363,7 @@ async def _create_and_generate(
         snapshot_dir=str(run_path),
         llm_budget=budget,
         validation_config=_config_dict(validation_config),
+        entity_dates=entity_dates,
     )
     runtime.backup_store.save_manifest(name, manifest)
 
@@ -560,9 +569,8 @@ async def generate_predictions(
     """
     runtime = build_runtime(user=user, password=password, url=url)
     script = script_override if script_override is not None else read_run_script(url, run_id)
-    plan_kind = (
-        plan_kind_override if plan_kind_override is not None else runtime.backup_store.load_manifest(run_id).plan_kind
-    )
+    manifest = runtime.backup_store.load_manifest(run_id)
+    plan_kind = plan_kind_override if plan_kind_override is not None else manifest.plan_kind
     from .validation import hidden_property as hidden_measured_property
     from .validation import holdout_ids
 
@@ -597,6 +605,7 @@ async def generate_predictions(
         # The property the run's score measures is not readable either: its
         # stored value must never become the proposal it is compared against.
         hidden_property=hidden_measured_property(url, run_id),
+        entity_dates=manifest.entity_dates,
     )
     return use_case.last_reconciliation or ReconciliationSummary()
 

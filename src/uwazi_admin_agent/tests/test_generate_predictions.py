@@ -331,6 +331,98 @@ result = "ok"
     assert pass_row.entity_scope is None
 
 
+def test_prediction_pass_respects_the_entity_date_scope(store: SqliteSuggestionStore) -> None:
+    """The wizard's Date added / Date modified window bounds the review table itself."""
+    from uwazi_admin_agent.domain.entity_dates import EntityDateScope
+
+    entities = [
+        AgentEntity(
+            shared_id="inside",
+            title="Inside",
+            template_name="Case",
+            metadata={"excerpt": [{"value": "old"}]},
+            creation_date="2024-05-01",
+            edit_date="2024-06-01",
+        ),
+        AgentEntity(
+            shared_id="outside",
+            title="Outside",
+            template_name="Case",
+            metadata={"excerpt": [{"value": "old"}]},
+            creation_date="2023-05-01",
+            edit_date="2024-06-01",
+        ),
+    ]
+    raws = {
+        "inside": {"sharedId": "inside", "title": "Inside", "metadata": {"excerpt": [{"value": "old"}]}},
+        "outside": {"sharedId": "outside", "title": "Outside", "metadata": {"excerpt": [{"value": "old"}]}},
+    }
+    script = """
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
+    update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": [{"value": "new"}]}}])
+result = "ok"
+"""
+    use_case = _use_case(
+        store,
+        api=InMemoryEntityApi(entities),
+        repository=InMemoryEntityRepository(raws),
+    )
+
+    asyncio.run(
+        use_case.run(
+            script,
+            "run1",
+            _budget(),
+            entity_dates=EntityDateScope(created_from="2024-01-01", created_to="2024-12-31"),
+        )
+    )
+
+    rows, total = store.query("run1", SuggestionFilter())
+    assert total == 1
+    assert [row.shared_id for row in rows] == ["inside"]
+
+
+def test_prediction_pass_without_a_date_scope_processes_every_discovered_entity(store: SqliteSuggestionStore) -> None:
+    entities = [
+        AgentEntity(
+            shared_id="inside",
+            title="Inside",
+            template_name="Case",
+            metadata={"excerpt": [{"value": "old"}]},
+            creation_date="2024-05-01",
+            edit_date="2024-06-01",
+        ),
+        AgentEntity(
+            shared_id="outside",
+            title="Outside",
+            template_name="Case",
+            metadata={"excerpt": [{"value": "old"}]},
+            creation_date="2023-05-01",
+            edit_date="2024-06-01",
+        ),
+    ]
+    raws = {
+        "inside": {"sharedId": "inside", "title": "Inside", "metadata": {"excerpt": [{"value": "old"}]}},
+        "outside": {"sharedId": "outside", "title": "Outside", "metadata": {"excerpt": [{"value": "old"}]}},
+    }
+    script = """
+for d in query_entities_full(mode="by_template", template_name="Case", limit=5):
+    update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": [{"value": "new"}]}}])
+result = "ok"
+"""
+    use_case = _use_case(
+        store,
+        api=InMemoryEntityApi(entities),
+        repository=InMemoryEntityRepository(raws),
+    )
+
+    asyncio.run(use_case.run(script, "run1", _budget()))
+
+    rows, total = store.query("run1", SuggestionFilter())
+    assert total == 2
+    assert {row.shared_id for row in rows} == {"inside", "outside"}
+
+
 def test_pass_row_exists_while_running(store: SqliteSuggestionStore) -> None:
     """The pass creates its pass row up front so the UI can poll it."""
     seen: list[PredictionAttemptStatus] = []

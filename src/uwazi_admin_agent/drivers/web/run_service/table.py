@@ -55,6 +55,7 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
 
     runtime = await asyncio.to_thread(build_runtime, user, password, url)
     script = read_run_script(url, run_id)
+    manifest = runtime.backup_store.load_manifest(run_id)
     now = datetime.now(timezone.utc)
     report = await asyncio.to_thread(
         _scan_drift_report,
@@ -105,11 +106,12 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
         script,
         run_id=run_id,
         budget=pass_row.budget or _script_caps_budget(),
-        plan_kind=runtime.backup_store.load_manifest(run_id).plan_kind,
+        plan_kind=manifest.plan_kind,
         exclude_scope=holdout_ids(url, run_id) or None,
         # A sync re-plans the whole table, so it must hide the measured
         # property exactly like generation did.
         hidden_property=hidden_property(url, run_id),
+        entity_dates=manifest.entity_dates,
     )
     summary = use_case.last_reconciliation or ReconciliationSummary()
 

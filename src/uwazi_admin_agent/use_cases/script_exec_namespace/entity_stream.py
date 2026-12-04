@@ -53,6 +53,7 @@ from typing import Any
 from loguru import logger
 
 from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE, MAX_ENTITIES_READ_PER_PASS
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory, current_rss_mb
 from uwazi_agent.domain.agent_search_filter import AgentSearchFilter
 from uwazi_agent.ports.entity_api_port import EntityApiPort
@@ -254,6 +255,7 @@ def build_for_each_entity_helper(
     entity_scope: set[str] | None = None,
     exclude_scope: set[str] | None = None,
     target_shared_id: str | None = None,
+    entity_dates: EntityDateScope | None = None,
     on_progress: Callable[[int], None] | None = None,
 ) -> Callable[..., dict[str, Any]]:
     """Build the ``for_each_entity`` bound into a namespace (real or dry-run).
@@ -263,6 +265,12 @@ def build_for_each_entity_helper(
     (scope, exclusion, hidden property) are honoured. ``entity_scope`` /
     ``exclude_scope`` filter the discovery ids; the per-entity readers are
     filtered again by the namespace wrappers themselves.
+
+    ``entity_dates`` is the run's wizard date window: an out-of-scope entity is
+    skipped BEFORE the handler runs, so its data is never read and nothing is
+    recorded for it. The discovery pages still count as read (the filter is
+    applied to what the search returned), and ``summary["filtered"]`` says how
+    many were skipped this way.
 
     ``on_progress`` receives the number of entities each page read, so the pass
     row's ``entities_done`` ticks while a long stream runs (the operator sees the
@@ -327,6 +335,7 @@ def build_for_each_entity_helper(
             "skipped": 0,
             "failed": 0,
             "read": 0,
+            "filtered": 0,
             "truncated": False,
         }
         started = time.monotonic()
@@ -343,6 +352,9 @@ def build_for_each_entity_helper(
         def _dispatch(entity: dict[str, Any]) -> None:
             view = _entity_view(entity, lang)
             if not view["shared_id"] or not _visible(view["shared_id"]):
+                return
+            if entity_dates is not None and not entity_dates.matches(view.get("creation_date"), view.get("edit_date")):
+                summary["filtered"] += 1
                 return
             check_pass_memory()
             try:

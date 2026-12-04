@@ -88,6 +88,7 @@ def get_run(url: str, run_id: str) -> RunDetail:
         plan_description=manifest.plan_description,
         llm_budget=manifest.llm_budget,
         validation_config=manifest.validation_config,
+        entity_dates=manifest.entity_dates,
     )
 
 

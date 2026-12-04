@@ -281,6 +281,7 @@ def _rowmenu_retry(run_id: str) -> None:
         claimed=True,
         budget=retry_budget,
         validation_config=retry_validation,
+        entity_dates=detail.entity_dates,
     )
 
 
@@ -668,6 +669,7 @@ def _start_task_planning(detail: Any, remarks: str = "") -> None:
         validated_prompt=validated_prompt,
         budget=detail.llm_budget,
         validation_config=validation_config,
+        entity_dates=detail.entity_dates,
     )
 
 

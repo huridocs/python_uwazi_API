@@ -37,6 +37,7 @@ from uwazi_admin_agent.configuration import (
     LLM_PRICE_INPUT_PER_MTOK,
     LLM_PRICE_OUTPUT_PER_MTOK,
 )
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.extraction_eval import is_blank
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmPrice
 from uwazi_admin_agent.domain.suggestion import MOVE_OP, SKIPPED_OP, Suggestion, skip_reason_label
@@ -81,6 +82,7 @@ class ValidationEvaluationUseCase:
         llm_cache: TextCachePort | None = None,
         llm_budget: LlmBudget | None = None,
         template_labels: TemplateLabelPort | None = None,
+        entity_dates: EntityDateScope | None = None,
     ) -> None:
         self._entity_api = entity_api
         self._entity_repository = entity_repository
@@ -104,6 +106,9 @@ class ValidationEvaluationUseCase:
         # hydration keeps the Mongo id, which is how a validation row read
         # ``5bfbb1a0…`` in the Template column after a sync.
         self._template_labels = template_labels
+        # The task's Date added / Date modified scope: the scoring pass is the
+        # same script over the same population, so it must see the same filter.
+        self._entity_dates = entity_dates
         #: The reviewable rows the last evaluation produced (None until one runs).
         self.last_rows: list[Suggestion] | None = None
 
@@ -228,6 +233,7 @@ class ValidationEvaluationUseCase:
                 llm_cache=self._llm_cache,
                 apply_mode=self._llm_runtime is not None,
                 hidden_property=hidden_measured_property(validation.property_name, validation.input_properties),
+                entity_dates=self._entity_dates,
                 evaluation_scope=set(validation.shared_ids),
                 evaluation_templates=set(validation.template_names),
             )

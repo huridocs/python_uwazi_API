@@ -11,6 +11,7 @@ import threading
 import traceback
 from typing import Any, Callable, Iterator
 
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.llm_budget import LlmLedger
 from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
 from uwazi_admin_agent.ports.file_repository_port import FileRepositoryPort
@@ -119,6 +120,7 @@ def build_real_exec_namespace(
     llm_ledger: LlmLedger | None = None,
     llm_cache: TextCachePort | None = None,
     target_shared_id: str | None = None,
+    entity_dates: EntityDateScope | None = None,
 ) -> dict[str, Any]:
     """Construct the real-scoped + backup-intercepted exec namespace (Phase 4).
 
@@ -164,13 +166,17 @@ def build_real_exec_namespace(
     - ``TARGET_SHARED_ID`` (the apply script's contract): when a sharedId string
       is given every discovery helper is post-filtered to that ONE entity (the
       apply path); ``None`` binds ``TARGET_SHARED_ID = None`` (create mode).
+    - ``entity_dates``: the run's Date added / Date modified scope. The
+      discovery helpers post-filter their entities and ``for_each_entity`` skips
+      out-of-window entities before the handler runs; explicit ``by_ids`` reads
+      stay untouched (a named lookup is not discovery).
     """
     crud = _build_sync_crud_functions(entity_api, relationship_api, default_language, loop, tool_cache)
     controller = throttle if throttle is not None else ThrottleController()
     executor = ParallelExecutor(controller)
     namespace: dict[str, Any] = {
-        "query_entities": _real_sync_query_entities_factory(entity_api, loop),
-        "query_entities_full": _real_full_entities_factory(entity_api, loop),
+        "query_entities": _real_sync_query_entities_factory(entity_api, loop, entity_dates),
+        "query_entities_full": _real_full_entities_factory(entity_api, loop, entity_dates),
         **intercept.decorate(crud),
         **build_parallel_write_helpers(entity_api, relationship_api, intercept, tool_cache, default_language, executor),
         "add_info": _noop_add_info,
@@ -201,6 +207,7 @@ def build_real_exec_namespace(
         namespace=namespace,
         default_language=default_language,
         target_shared_id=target_shared_id,
+        entity_dates=entity_dates,
     )
     namespace["TARGET_SHARED_ID"] = target_shared_id
     return namespace
@@ -224,6 +231,7 @@ def build_dry_run_namespace(
     entity_scope: set[str] | None = None,
     exclude_scope: set[str] | None = None,
     target_shared_id: str | None = None,
+    entity_dates: EntityDateScope | None = None,
     apply_mode: bool = False,
     hidden_property: str | None = None,
     evaluation_scope: set[str] | None = None,
@@ -285,6 +293,8 @@ def build_dry_run_namespace(
       untouched — an explicit-id lookup is not discovery, and a reference
       catalog must stay complete. ``evaluation_templates`` names those target
       templates; empty means "every template is a target".
+    - ``entity_dates``: the run's wizard Date added / Date modified scope,
+      enforced on discovery exactly as in production.
     """
     controller = throttle if throttle is not None else ThrottleController()
     executor = ParallelExecutor(controller)
@@ -296,10 +306,14 @@ def build_dry_run_namespace(
         llm_helpers = selection_llm_refusal()
     namespace: dict[str, Any] = {
         "query_entities": (
-            _dry_run_query_entities_unwired() if entity_api is None else _real_sync_query_entities_factory(entity_api, loop)
+            _dry_run_query_entities_unwired()
+            if entity_api is None
+            else _real_sync_query_entities_factory(entity_api, loop, entity_dates)
         ),
         "query_entities_full": (
-            _dry_run_full_entities_unwired() if entity_api is None else _real_full_entities_factory(entity_api, loop)
+            _dry_run_full_entities_unwired()
+            if entity_api is None
+            else _real_full_entities_factory(entity_api, loop, entity_dates)
         ),
         **dry_writes,
         **_dry_run_parallel_write_aliases(dry_writes),
@@ -361,6 +375,7 @@ def build_dry_run_namespace(
         entity_scope=entity_scope,
         exclude_scope=exclude_scope,
         target_shared_id=target_shared_id,
+        entity_dates=entity_dates,
         on_progress=on_entities_read,
     )
     namespace["TARGET_SHARED_ID"] = target_shared_id

@@ -34,7 +34,7 @@ from typing import Any
 from loguru import logger
 
 from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE
-from uwazi_admin_agent.domain.entity_dates import epoch_ms
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope, epoch_ms
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmUsage
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome, plan_outcome, plan_refusal
 from uwazi_admin_agent.domain.property_evidence import basis_context_text
@@ -425,6 +425,7 @@ class GeneratePredictionsUseCase:
         is_validation_pass: bool = False,
         exclude_scope: set[str] | None = None,
         hidden_property: str | None = None,
+        entity_dates: EntityDateScope | None = None,
     ) -> PredictionPass:
         """Run one prediction pass and persist its suggestions.
 
@@ -488,7 +489,7 @@ class GeneratePredictionsUseCase:
         ledger = LlmLedger(budget)
         records: list[dict[str, Any]] = []
         result, error, aborted = await asyncio.to_thread(
-            self._run_script, script, records, ledger, run_id, scope, excluded, hidden_property
+            self._run_script, script, records, ledger, run_id, scope, excluded, hidden_property, entity_dates
         )
 
         # 1. RENDER the plan into the rows the table would show. Hydration is what
@@ -670,6 +671,7 @@ class GeneratePredictionsUseCase:
         scope: list[str] | None,
         excluded: set[str] | None = None,
         hidden_property: str | None = None,
+        entity_dates: EntityDateScope | None = None,
     ) -> tuple[str | None, str | None, bool]:
         """Execute the script on a worker thread's own loop (the sandbox pattern).
 
@@ -708,6 +710,7 @@ class GeneratePredictionsUseCase:
                 entity_scope=set(scope) if scope is not None else None,
                 exclude_scope=excluded or None,
                 hidden_property=hidden_property,
+                entity_dates=entity_dates,
                 # The streaming driver reports each page it reads, so a long
                 # for_each_entity pass ticks entities_done instead of showing a
                 # spinner for an hour.

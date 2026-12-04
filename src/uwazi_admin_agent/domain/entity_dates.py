@@ -17,12 +17,16 @@ from collections.abc import Iterable, Mapping
 from datetime import date, datetime, time, timezone
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 # A raw numeric value at or above this magnitude is milliseconds, not seconds
 # (the same threshold Uwazi's own display code uses). Values below are treated
 # as seconds so a legacy/imported seconds timestamp stays readable.
 _MILLISECONDS_THRESHOLD: int = 100_000_000_000
 
 _END_OF_DAY: time = time(23, 59, 59, 999000)
+
+DATE_SCOPE_HEADING: str = "### Entity Date Scope"
 
 
 def epoch_ms(value: Any) -> int | None:
@@ -137,4 +141,145 @@ def date_range_label(value: Mapping[str, Any] | None) -> str:
     return start or end or "Any date"
 
 
-__all__ = ["date_range_label", "date_range_ms", "epoch_ms"]
+def _range_days(value: Mapping[str, Any] | str | None) -> tuple[str | None, str | None]:
+    """Normalize one operator range to ISO day strings (pure; None when unusable)."""
+    if isinstance(value, str):
+        day = _parse_day(value)
+        return (day.isoformat(), day.isoformat()) if day else (None, None)
+    if not isinstance(value, Mapping):
+        return None, None
+    start = _parse_day(value.get("from"))
+    end = _parse_day(value.get("to"))
+    return (start.isoformat() if start else None, end.isoformat() if end else None)
+
+
+class EntityDateScope(BaseModel):
+    """The wizard's entity-date window, persisted for every planning pass.
+
+    Two independent dimensions, combined with AND: an entity must have been
+    ADDED inside the Date-added window (and MODIFIED inside the Date-modified
+    window) to be processed. Either bound may be missing, which leaves that side
+    open. Days are UTC calendar days and inclusive on both ends, matching the
+    review table's date filters.
+
+    Stored as ISO day strings (not epochs) so the manifest stays human-readable
+    and the same scope can be re-applied after a generation retry or a sync.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    created_from: str | None = Field(default=None, description="First Date-added day (UTC, inclusive); None = open.")
+    created_to: str | None = Field(default=None, description="Last Date-added day (UTC, inclusive); None = open.")
+    modified_from: str | None = Field(default=None, description="First Date-modified day (UTC, inclusive); None = open.")
+    modified_to: str | None = Field(default=None, description="Last Date-modified day (UTC, inclusive); None = open.")
+
+    @classmethod
+    def from_selection(
+        cls,
+        date_added: Mapping[str, Any] | str | None,
+        date_modified: Mapping[str, Any] | str | None,
+    ) -> EntityDateScope | None:
+        """Build a scope from the wizard's two control values (pure)."""
+        created_from, created_to = _range_days(date_added)
+        modified_from, modified_to = _range_days(date_modified)
+        if not any((created_from, created_to, modified_from, modified_to)):
+            return None
+        return cls(
+            created_from=created_from,
+            created_to=created_to,
+            modified_from=modified_from,
+            modified_to=modified_to,
+        )
+
+    def created_range(self) -> tuple[int | None, int | None]:
+        """The Date-added window as inclusive epoch-ms bounds."""
+        return date_range_ms({"from": self.created_from, "to": self.created_to})
+
+    def modified_range(self) -> tuple[int | None, int | None]:
+        """The Date-modified window as inclusive epoch-ms bounds."""
+        return date_range_ms({"from": self.modified_from, "to": self.modified_to})
+
+    def has_bounds(self) -> bool:
+        """Whether any side of either window is set (pure)."""
+        return any((self.created_from, self.created_to, self.modified_from, self.modified_to))
+
+    def matches(self, creation_date: Any, edit_date: Any) -> bool:
+        """Whether one entity falls inside BOTH windows (pure).
+
+        An unknown date cannot be proven inside a window, so an entity with an
+        unparseable/missing value on a CONSTRAINED dimension is excluded. A
+        completely open dimension matches everything (including an unknown date).
+        """
+        return _within(epoch_ms(creation_date), *self.created_range()) and _within(
+            epoch_ms(edit_date), *self.modified_range()
+        )
+
+    def _dimension_label(self, start: str | None, end: str | None) -> str:
+        if start and end:
+            return start if start == end else f"{start} → {end}"
+        if start:
+            return f"from {start}"
+        return f"until {end}"
+
+    def summary_label(self) -> str:
+        """The one-line operator-facing summary for the Generate screen (pure)."""
+        parts: list[str] = []
+        if self.created_from or self.created_to:
+            parts.append(f"added {self._dimension_label(self.created_from, self.created_to)}")
+        if self.modified_from or self.modified_to:
+            parts.append(f"modified {self._dimension_label(self.modified_from, self.modified_to)}")
+        return " · ".join(parts)
+
+    def prompt_lines(self) -> list[str]:
+        """The prompt block lines the generated script sees (pure)."""
+        lines = [DATE_SCOPE_HEADING]
+        if self.created_from or self.created_to:
+            lines.append(
+                f"- **Date added:** {self._dimension_label(self.created_from, self.created_to)} (UTC days, inclusive)"
+            )
+        if self.modified_from or self.modified_to:
+            lines.append(
+                f"- **Date modified:** {self._dimension_label(self.modified_from, self.modified_to)} (UTC days, inclusive)"
+            )
+        lines.append(
+            "- The agent filters entity discovery to this window before your code sees the entities; "
+            "do not re-implement the date filter."
+        )
+        return lines
+
+
+def _within(value: int | None, start: int | None, end: int | None) -> bool:
+    """Whether ``value`` falls inside an inclusive window (pure)."""
+    if start is None and end is None:
+        return True
+    if value is None:
+        return False
+    if start is not None and value < start:
+        return False
+    if end is not None and value > end:
+        return False
+    return True
+
+
+def append_entity_date_scope(prompt: str, scope: EntityDateScope | None) -> str:
+    """Append (or replace) the entity-date block on a prompt (pure).
+
+    Re-running the wizard with a different window must not stack a second
+    block: an existing scope section is replaced, and ``None`` removes it
+    entirely (so a cleared selection sends the original prompt unchanged).
+    """
+    marker = "\n\n" + DATE_SCOPE_HEADING
+    base = (prompt or "").split(marker, 1)[0].rstrip()
+    if scope is None or not scope.has_bounds():
+        return base
+    return f"{base}\n\n" + "\n".join(scope.prompt_lines())
+
+
+__all__ = [
+    "DATE_SCOPE_HEADING",
+    "EntityDateScope",
+    "append_entity_date_scope",
+    "date_range_label",
+    "date_range_ms",
+    "epoch_ms",
+]

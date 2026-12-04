@@ -19,6 +19,7 @@ from loguru import logger
 
 from uwazi_admin_agent.adapters.pydantic_ai_runtime import PydanticAiLlmRuntime
 from uwazi_admin_agent.adapters.validation_store import ValidationStore
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.suggestion import SuggestionFilter
 from uwazi_admin_agent.domain.suggestion_scoring import value_in_language
 from uwazi_admin_agent.domain.validation import (
@@ -82,6 +83,7 @@ async def build_validation_set(
     config: ValidationConfig,
     user: str,
     password: str,
+    entity_dates: EntityDateScope | None = None,
 ) -> ValidationSet | None:
     """Resolve and persist the run's validation set (None when nothing judgeable).
 
@@ -120,6 +122,7 @@ async def build_validation_set(
         run_id,
         config,
         now=datetime.now(timezone.utc),
+        entity_dates=entity_dates,
     )
     if validation is None:
         return None
@@ -166,6 +169,8 @@ async def evaluate_run(url: str, run_id: str, user: str, password: str) -> Valid
         llm_cache=runtime.file_cache,
         llm_budget=_run_budget(url, run_id),
         template_labels=runtime.template_labels,
+        # The scored population is the task's population: keep its date scope.
+        entity_dates=runtime.backup_store.load_manifest(run_id).entity_dates,
     )
     score = await use_case.evaluate(
         script,

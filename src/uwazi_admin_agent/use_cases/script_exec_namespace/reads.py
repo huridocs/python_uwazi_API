@@ -10,9 +10,11 @@ from typing import Any
 from loguru import logger
 
 from uwazi_admin_agent.configuration import MAX_ENTITIES_READ_PER_PASS
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory
 from uwazi_agent.domain.agent_entity import AgentEntity
 from uwazi_agent.domain.agent_entity_search_result import AgentEntitySearchResult
+from uwazi_agent.domain.agent_entity_summary import AgentEntitySummary
 from uwazi_agent.domain.agent_search_filter import AgentSearchFilter
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 
@@ -20,9 +22,62 @@ from .constants import _BY_IDS_CHUNK, _SEARCH_MODES, NamedNamespace
 from .scope import full_mode_usage_error
 
 
+def filter_entities_by_date_scope(entities: list[AgentEntity], scope: EntityDateScope | None) -> list[AgentEntity]:
+    """Discovery entities inside the run's date windows (pure; order preserved).
+
+    The wizard's Date added / Date modified filter is a RUN-level bound, not an
+    argument the generated script can forget: every DISCOVERY read is filtered
+    here so ``query_entities``/``query_entities_full``/``for_each_entity`` see
+    the same task population. Explicit ``by_ids`` lookups are deliberately NOT
+    filtered — they name an entity rather than discover a set, and a reference
+    catalog may legitimately sit outside the task window.
+    """
+    if scope is None or not scope.has_bounds():
+        return entities
+    return [entity for entity in entities if scope.matches(entity.creation_date, entity.edit_date)]
+
+
+def filter_search_result_by_date_scope(
+    result: AgentEntitySearchResult,
+    scope: EntityDateScope | None,
+) -> AgentEntitySearchResult:
+    """One search result restricted to the run's date windows (pure).
+
+    The summary is re-derived from the kept entities (count, per-template tally,
+    sample titles and ids), so a script that reads ``summary.count`` or the id
+    list cannot see the out-of-scope rows either. The sample ``examples`` are
+    filtered with it. A scope that changes nothing returns the original result.
+    """
+    if scope is None or not scope.has_bounds():
+        return result
+    all_entities = list(result._all_entities)
+    if not all_entities:
+        return result
+    filtered = filter_entities_by_date_scope(all_entities, scope)
+    if len(filtered) == len(all_entities):
+        return result
+    kept_ids = {entity.shared_id for entity in filtered}
+    examples = [entity for entity in result.examples if entity.shared_id in kept_ids]
+    by_template: dict[str, int] = {}
+    for entity in filtered:
+        if entity.template_name:
+            by_template[entity.template_name] = by_template.get(entity.template_name, 0) + 1
+    summary = AgentEntitySummary(
+        count=len(filtered),
+        by_template=by_template,
+        sample_titles=[entity.title for entity in filtered if entity.title][:3],
+        shared_ids=[entity.shared_id for entity in filtered if entity.shared_id],
+        note=result.summary.note,
+    )
+    filtered_result = AgentEntitySearchResult(summary=summary, examples=examples)
+    filtered_result._all_entities = filtered
+    return filtered_result
+
+
 def _real_sync_query_entities_factory(
     entity_api: EntityApiPort,
     loop: asyncio.AbstractEventLoop,
+    entity_dates: EntityDateScope | None = None,
 ) -> Any:
     """Build the sync, real-scoped ``query_entities`` that actually calls EntityApiPort.
 
@@ -85,7 +140,7 @@ def _real_sync_query_entities_factory(
         )
         if isinstance(outcome, str):
             return outcome
-        result = build_search_result_view(outcome)
+        result = build_search_result_view(filter_search_result_by_date_scope(outcome, entity_dates))
         seen += len(result.summary.shared_ids)
         return result
 
@@ -95,6 +150,7 @@ def _real_sync_query_entities_factory(
 def _real_full_entities_factory(
     entity_api: EntityApiPort,
     loop: asyncio.AbstractEventLoop,
+    entity_dates: EntityDateScope | None = None,
 ) -> Any:
     """Build the sync, real ``query_entities_full`` that actually calls EntityApiPort.
 
@@ -133,7 +189,7 @@ def _real_full_entities_factory(
         )
         if isinstance(outcome, str):
             return outcome
-        entities = build_full_entities_view(outcome)
+        entities = build_full_entities_view(filter_search_result_by_date_scope(outcome, entity_dates))
         seen += len(entities)
         return entities
 

@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from uwazi_admin_agent.domain.deleted_file import DeletedFile
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
 from uwazi_admin_agent.domain.snapshot import EntityIdentity
 
@@ -227,6 +228,15 @@ class MigrationManifest(BaseModel):
             "``domain.metadata_diff`` imports this module, and validation's scoring chain "
             "reaches it. A retry re-uses the recipe for its own run; see "
             "``drivers.web.run_service.validation.validation_config_from_dict``."
+        ),
+    )
+    entity_dates: EntityDateScope | None = Field(
+        default=None,
+        description=(
+            "The wizard's Date added / Date modified windows, persisted at task creation. "
+            "Every planning pass (initial generation, retry, Sync with Uwazi) and the "
+            "validation pass enforce it, so the task keeps processing the same entity "
+            "population after a generation failure or a table refresh. None = any date."
         ),
     )
 

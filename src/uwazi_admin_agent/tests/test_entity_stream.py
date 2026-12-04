@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.use_cases.script_exec_namespace.entity_stream import (
     build_for_each_entity_helper,
 )
@@ -313,4 +314,36 @@ def test_entity_view_carries_metadata_for_pre_filtering() -> None:
     assert views[0]["language"] == "en"
     assert views[0]["metadata"] == {"document_type": [{"value": "type-a"}]}
     assert all(call[0] != "page" for call in recorder.calls)  # no read unless asked
+    loop.close()
+
+
+def test_the_date_scope_skips_out_of_window_entities_before_the_handler() -> None:
+    """The wizard's window is a run-level bound: the handler never sees an out-of-scope entity."""
+    entities = _entities(4)
+    entities[0].update({"creation_date": "2024-02-01", "edit_date": "2024-03-01"})
+    entities[1].update({"creation_date": "2024-02-01", "edit_date": "2023-03-01"})  # modified too early
+    entities[2].update({"creation_date": "2022-02-01", "edit_date": "2024-03-01"})  # added too early
+    entities[3].update({"creation_date": "2024-02-01", "edit_date": "2024-03-01"})
+    scope = EntityDateScope(
+        created_from="2024-01-01",
+        created_to="2024-12-31",
+        modified_from="2024-01-01",
+        modified_to="2024-12-31",
+    )
+
+    helper, _api, recorder, loop = _build(entities, entity_dates=scope)
+    seen: list[str] = []
+
+    def handler(entity, read):
+        seen.append(entity["shared_id"])
+        return {"metadata": {"year": 2024}}
+
+    summary = _call(helper, handler, batch_size=2)
+
+    assert seen == ["id0", "id3"]
+    assert summary["read"] == 4
+    assert summary["filtered"] == 2
+    assert summary["processed"] == 2
+    updates = [row["shared_id"] for call in recorder.calls if call[0] == "update" for row in call[1]]
+    assert updates == ["id0", "id3"]
     loop.close()
