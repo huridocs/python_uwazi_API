@@ -342,30 +342,57 @@ def test_a_partial_baseline_capture_never_claims_up_to_date(tmp_path) -> None:
     assert state.detail == "baseline incomplete (es)"
 
 
-def test_baseline_capture_verdict_is_none_only_when_every_language_scanned() -> None:
+def test_baseline_failure_verdict_is_none_when_every_language_was_scanned() -> None:
     from uwazi_admin_agent.use_cases import drift_service
 
-    assert drift_service.baseline_capture_verdict([], []) is None
+    assert drift_service.baseline_failure_verdict([]) is None
 
 
-def test_an_incomplete_baseline_capture_is_a_hard_error_naming_the_window() -> None:
-    """A template past the search window cannot be scanned by retrying, so the
-    verdict is ERROR (not the retryable UNKNOWN a network failure gets)."""
+def test_a_window_limited_baseline_is_persisted_with_an_honest_note(tmp_path) -> None:
+    """A template past the search window still gets a RECENT-EDIT baseline.
+
+    The old code refused to persist it, so every check on such a template
+    (including the operator's 10,000-row task) failed forever with "no baseline
+    was captured" and never said what the check had actually compared.
+    """
     from uwazi_admin_agent.domain.drift import DriftStatus
     from uwazi_admin_agent.use_cases import drift_service
 
-    status, detail = drift_service.baseline_capture_verdict([], ["en"])
+    store = _store_with_rows(tmp_path, ("en",))
 
-    assert status is DriftStatus.ERROR
-    assert detail.startswith("baseline incomplete (en)")
-    assert "10,000-hit search window" in detail
+    rows = drift_service.sync_drift_baseline(
+        store,
+        _SyncProbe(incomplete_languages=frozenset({"en"})),
+        lambda _name: "tpl-1",
+        "run-1",
+    )
+    state = store.drift_state("run-1")
+
+    assert rows == 1
+    assert len(store.drift_baseline("run-1")) == 1
+    assert state is not None
+    assert state.status is DriftStatus.VALID
+    assert state.detail is not None and state.detail.startswith("limited check:")
+    assert "search window" in state.detail
+
+
+def test_a_window_limited_detail_explains_what_was_compared() -> None:
+    from uwazi_admin_agent.use_cases import drift_service
+
+    detail = drift_service.window_limited_detail(12_000)
+    assert "10,000 most recently edited" in detail
+    assert "12,000" in detail
+    assert "search window" in detail
+    assert drift_service.baseline_is_window_limited(10_000, 12_000) is True
+    assert drift_service.baseline_is_window_limited(10_000, 10_000) is False
+    assert drift_service.baseline_is_window_limited(0, 12_000) is False
 
 
 def test_a_failed_baseline_capture_stays_retryable() -> None:
     from uwazi_admin_agent.domain.drift import DriftStatus
     from uwazi_admin_agent.use_cases import drift_service
 
-    assert drift_service.baseline_capture_verdict(["es"], []) == (DriftStatus.UNKNOWN, "baseline incomplete (es)")
+    assert drift_service.baseline_failure_verdict(["es"]) == (DriftStatus.UNKNOWN, "baseline incomplete (es)")
 
 
 def test_a_non_empty_template_with_no_baseline_never_reads_as_valid() -> None:
@@ -409,3 +436,79 @@ def test_drift_detail_keeps_the_counts_and_adds_the_incomplete_note() -> None:
     )
 
     assert drift_service.drift_detail(report) == "1 modified in uwazi; comparison incomplete (en)"
+
+
+class _WindowProbe:
+    """A real drift probe over a template larger than the search window."""
+
+    def __init__(self, recent: dict[str, int] | None = None) -> None:
+        self._recent = recent or {}
+
+    def probe_recent(self, template_id: str, language: str, limit: int = 10) -> dict[str, int | None]:
+        return dict(self._recent)
+
+    def scan_template(self, template_id: str, language: str) -> TemplateScan:
+        return TemplateScan(entries={"a": 100}, complete=False)
+
+    def count_by_template(self, template_id: str) -> int:
+        return 12_000
+
+
+class _ManifestStore:
+    """A real (file-free) backup store returning one literal manifest."""
+
+    def load_manifest(self, run_id: str):
+        from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus
+
+        return MigrationManifest(
+            run_id=run_id,
+            created_at=_now(),
+            prompt="literal test run",
+            script="result = 1",
+            status=RunStatus.PLANNED,
+        )
+
+
+def test_a_window_limited_check_reads_valid_with_a_limited_note(tmp_path) -> None:
+    """The teammate's 10,000-row task: the check must RUN, not report failure.
+
+    With a partial baseline the probe + count are the comparison: no recent
+    edit and an unchanged count means the table is current for the comparison
+    that was possible, and the verdict says it was limited.
+    """
+    from uwazi_admin_agent.domain.drift import DriftStatus
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+    store.replace_drift_baseline(
+        "run-1",
+        [
+            drift_service.DriftBaselineRow(
+                run_id="run-1",
+                shared_id="a",
+                language="en",
+                edit_date=100,
+                captured_at=_now(),
+            )
+        ],
+    )
+    store.set_drift_state(
+        "run-1",
+        status=DriftStatus.VALID,
+        checked_at=_now(),
+        checked_by="sync",
+        live_count=12_000,
+    )
+    state = drift_service.check_drift(
+        store,
+        _WindowProbe(),
+        _ManifestStore(),
+        None,
+        None,
+        lambda _name: "tpl-1",
+        "run-1",
+        by="manual",
+    )
+
+    assert state.status is DriftStatus.VALID
+    assert state.detail is not None and state.detail.startswith("limited check:")

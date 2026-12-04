@@ -587,3 +587,15 @@ def test_review_summary_label_pluralizes_and_groups_thousands() -> None:
     assert review_summary_label(1, 1) == "1 suggestion · 1 entity"
     assert review_summary_label(0, 154) == "0 suggestions · 154 entities"
     assert review_summary_label(10001, 10000) == "10,001 suggestions · 10,000 entities"
+
+
+def test_drift_compact_label_marks_a_window_limited_valid_check() -> None:
+    """A limited check must not read as a full "Up to date" comparison."""
+    from uwazi_admin_agent.drivers.web.review_view import drift_compact_label
+
+    assert drift_compact_label("valid") == "Up to date"
+    assert drift_compact_label("valid", "limited check: compared the 10,000 most recently edited entities") == (
+        "Up to date (limited)"
+    )
+    assert drift_compact_label("error", "no baseline") == "Check failed"
+    assert drift_compact_label("drifted", "2 modified") == "Out of date"

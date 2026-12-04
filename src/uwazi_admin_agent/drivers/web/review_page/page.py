@@ -437,10 +437,15 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
                 "Show performance",
                 lambda: _toggle_performance(state),
             )
-            _menu_item(
+            check_drift_item, _check_drift_label = _menu_item(
                 "sync",
                 "Check drift",
                 lambda: background_tasks.create(_check_drift_now(state, client=context.client)),
+            )
+            check_drift_item.tooltip(
+                "Check whether the entities in this table were edited (or their files changed) in Uwazi since "
+                "the table was built. It never writes anything. On a template larger than Uwazi's 10,000-hit "
+                "search window it checks the most recently edited entities and says so."
             )
             state["_update_table_item"], state["_update_table_menu_label"] = _menu_item(
                 "cloud_sync", "Sync with Uwazi", lambda: _update_table_clicked(state)

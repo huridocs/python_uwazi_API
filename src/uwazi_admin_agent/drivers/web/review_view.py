@@ -915,6 +915,31 @@ DRIFT_STATUS_COLORS: dict[str, str] = {
     "checking": "blue",
 }
 
+# Marks the detail of a VALID verdict that could only compare Uwazi's search
+# window. The header's short label appends "(limited)" so a windowed check never
+# reads as a full template comparison; the tooltip keeps the whole sentence.
+DRIFT_LIMITED_MARKER: str = "limited check:"
+
+
+def drift_compact_label(status: str, detail: str | None = None) -> str:
+    """The header's short drift label for one verdict (pure).
+
+    A limited VALID check (a template larger than Uwazi's 10,000-hit search
+    window) says so: the check did run and did find no recent changes, but it
+    compared only the recently edited prefix instead of failing outright with
+    "Check failed".
+    """
+    if status == "valid" and (detail or "").startswith(DRIFT_LIMITED_MARKER):
+        return "Up to date (limited)"
+    return {
+        "valid": "Up to date",
+        "drifted": "Out of date",
+        "error": "Check failed",
+        "unknown": "Not checked yet",
+        "checking": "Checking…",
+        "syncing": "Syncing with Uwazi…",
+    }.get(status, "Not checked yet")
+
 
 def drift_banner_text(
     *,
@@ -1064,7 +1089,9 @@ __all__ = [
     "bulk_discard_label",
     "cost_card_value",
     "discard_confirmation",
+    "DRIFT_LIMITED_MARKER",
     "drift_banner_text",
+    "drift_compact_label",
     "drift_banner_time",
     "drift_text_classes",
     "entity_is_discarded",

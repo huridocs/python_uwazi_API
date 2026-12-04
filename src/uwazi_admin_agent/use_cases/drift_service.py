@@ -65,8 +65,8 @@ TemplateIdResolver = Callable[[str | None], str | None]
 # should have filled it could not scan the template (its rows exceed the search
 # window), so "no probe found drift" says nothing.
 BASELINE_UNUSABLE_DETAIL: str = (
-    "drift cannot be verified — no baseline was captured for this template; "
-    f"a search can cover at most {SEARCH_RESULT_WINDOW:,} entities"
+    "drift cannot be verified — no baseline is available for this template; "
+    "run “Sync with Uwazi” to capture one (a copy of the table is synced on every apply)"
 )
 
 
@@ -105,24 +105,45 @@ def baseline_max(store: DriftStorePort, run_id: str) -> int | None:
     return max(values) if values else None
 
 
-def baseline_capture_verdict(
-    scan_failed: list[str],
-    scan_incomplete: list[str],
-) -> tuple[DriftStatus, str] | None:
-    """The state to persist when a baseline capture missed languages (pure).
+def baseline_failure_verdict(scan_failed: list[str]) -> tuple[DriftStatus, str] | None:
+    """The state to persist when a baseline capture FAILED for some language (pure).
 
-    ``None`` means every language was captured completely, so the caller may
-    replace the stored baseline. A scan that failed outright is retryable
-    (UNKNOWN); one that reached the search window is a hard limit (ERROR),
-    because retrying cannot see the entities past it.
+    ``None`` means every language produced a scan, so the caller may replace the
+    stored baseline (a scan that only reached the search window still yields a
+    usable RECENT-EDIT baseline — see :func:`window_limited_detail`). A failed
+    request is retryable (UNKNOWN) and must not replace the existing baseline:
+    persisting the other languages would silently drop the failed one's ids.
     """
-    if not scan_failed and not scan_incomplete:
+    if not scan_failed:
         return None
-    labels = ", ".join([*scan_failed, *scan_incomplete])
-    detail = f"baseline incomplete ({labels})"
-    if scan_incomplete:
-        return DriftStatus.ERROR, f"{detail} — template exceeds the {SEARCH_RESULT_WINDOW:,}-hit search window"
-    return DriftStatus.UNKNOWN, detail
+    labels = ", ".join(scan_failed)
+    return DriftStatus.UNKNOWN, f"baseline incomplete ({labels})"
+
+
+def window_limited_detail(live_count: int | None) -> str:
+    """The banner/tooltip note for a baseline covering only the search window (pure).
+
+    Uwazi/Elasticsearch returns at most 10,000 hits for one search, so a larger
+    template can only be baselined for its most recently edited entities. The
+    check is still meaningful — any manual edit makes an entity recent, and the
+    scan is sorted by editDate descending — but the note says what is NOT
+    compared so "Up to date" is not overclaimed.
+    """
+    total = f"the template has {live_count:,} entities" if live_count is not None else "the template is larger"
+    return (
+        f"limited check: compared the {SEARCH_RESULT_WINDOW:,} most recently edited entities of this template "
+        f"({total}); Uwazi's search window cannot return older entities"
+    )
+
+
+def baseline_is_window_limited(baseline_entries: int, live_count: int | None) -> bool:
+    """Whether a baseline covers fewer entities than the template holds (pure).
+
+    ``baseline_entries`` is the number of DISTINCT entities in the baseline.
+    Equal or greater means the scanned prefix covered the whole template (the
+    latter also happens after deletions), so the comparison is complete.
+    """
+    return baseline_entries > 0 and live_count is not None and baseline_entries < live_count
 
 
 def baseline_missing(baseline_entries: int, live_count: int | None) -> bool:
@@ -286,15 +307,18 @@ def sync_drift_baseline(
     """Record ``(sharedId, language) -> editDate`` for the run's template snapshot.
 
     Paged ``/api/v2/search`` per covered language, editDate + sharedId only.
-    Returns the number of baseline rows written — 0 when the capture is not
-    complete, because a partial capture is never persisted.
+    Returns the number of baseline rows written — 0 when a language's scan
+    FAILED (a partial capture must not silently replace the existing baseline).
 
-    A language that fails, or a template whose rows exceed the search window,
-    leaves the EXISTING baseline in place. Replacing it with the partial rows
-    would delete every entry the scan could not reach; the next probe would then
-    have nothing to compare and could report "Up to date" over an empty
-    baseline. Called after generation and after each apply, so the baseline
-    never flags the run's own writes.
+    A template larger than Uwazi's 10,000-hit search window gets a PARTIAL
+    baseline of its most recently edited entities, with a ``limited check`` note
+    on the stored state. The old code refused to persist anything in that case,
+    so every check on such a template (including the operator's own 10,000-row
+    task) failed with "no baseline was captured" forever. The scan is sorted by
+    ``-editDate``, so any entity a human edits becomes recent and lands in the
+    compared prefix; what the note honestly excludes is new/deleted detection
+    for entities older than the window. Called after generation and after each
+    apply, so the baseline never flags the run's own writes.
     """
     if drift_probe is None:
         logger.warning("drift probe not wired — baseline not synced for {}", run_id)
@@ -317,7 +341,7 @@ def sync_drift_baseline(
                     continue
                 if not scan.complete:
                     logger.warning(
-                        "drift baseline scan incomplete {} (template={}): reached the {}-hit search window",
+                        "drift baseline scan window-limited {} (template={}): reached the {}-hit search window",
                         language,
                         template_id,
                         SEARCH_RESULT_WINDOW,
@@ -354,7 +378,7 @@ def sync_drift_baseline(
     except Exception as exc:  # noqa: BLE001 — baseline failure leaves no drift verdict
         logger.warning("drift baseline sync failed for {}: {}", run_id, exc)
         return 0
-    verdict = baseline_capture_verdict(scan_failed, scan_incomplete)
+    verdict = baseline_failure_verdict(scan_failed)
     if verdict is not None:
         status, detail = verdict
         prior = store.drift_state(run_id)
@@ -370,16 +394,18 @@ def sync_drift_baseline(
         )
         return 0
     store.replace_drift_baseline(run_id, rows)
-    # Complete capture: the table cannot be stale relative to a baseline taken
-    # from live Uwazi a moment ago, so the post-Run/post-revert banner must read
-    # "Up to date" — not an internal "baseline synced" caption.
+    # A capture taken from live Uwazi a moment ago cannot be stale, so the
+    # post-Run/post-revert banner reads "Up to date". A window-limited capture
+    # carries the honest note so "Up to date" never overclaims an exact whole-
+    # template comparison.
+    limited_detail = window_limited_detail(live_count) if scan_incomplete else None
     store.set_drift_state(
         run_id,
         status=DriftStatus.VALID,
         checked_at=now,
         checked_by="sync",
         live_count=live_count,
-        detail=None,
+        detail=limited_detail,
     )
     return len(rows)
 
@@ -469,6 +495,12 @@ def check_drift(
             count_failed = True
 
         baseline_map = baseline_rows_from_store(store, run_id)
+        # A baseline that covers fewer entities than the template holds could
+        # only scan Uwazi's 10,000-hit search window: the check is still real
+        # (manual edits become recent and land in the sorted prefix), but the
+        # verdict must say it is a LIMITED comparison instead of failing.
+        window_limited = baseline_is_window_limited(len(baseline_map), live_count)
+        limited_detail = window_limited_detail(live_count) if window_limited else None
         entries = build_probe_result(probed, baseline_map, run_written)
         baseline_count = store.drift_state(run_id)
         baseline_count_value = baseline_count.live_count if baseline_count is not None else None
@@ -523,7 +555,7 @@ def check_drift(
                         checked_by=by,
                         baseline_max_edit_date=baseline_max_edit_date,
                         live_count=live_count_stored,
-                        detail=None,
+                        detail=window_limited_detail(live_count_stored) if window_limited else None,
                     )
                     final_valid = store.drift_state(run_id)
                     return final_valid or DriftStateRow(run_id=run_id, status=DriftStatus.VALID, checked_at=now)
@@ -564,7 +596,7 @@ def check_drift(
             detail = BASELINE_UNUSABLE_DETAIL
         else:
             status = DriftStatus.VALID
-            detail = None
+            detail = limited_detail
         store.set_drift_state(
             run_id,
             status=status,
@@ -633,7 +665,8 @@ __all__ = [
     "BASELINE_UNUSABLE_DETAIL",
     "DRIFT_PROBE_LIMIT",
     "TemplateIdResolver",
-    "baseline_capture_verdict",
+    "baseline_failure_verdict",
+    "baseline_is_window_limited",
     "baseline_max",
     "baseline_missing",
     "baseline_rows_from_store",
@@ -647,4 +680,5 @@ __all__ = [
     "scan_drift_report",
     "sync_drift_baseline",
     "unfiltered",
+    "window_limited_detail",
 ]

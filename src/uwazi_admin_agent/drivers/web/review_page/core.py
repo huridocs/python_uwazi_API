@@ -51,6 +51,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     STATUS_COLORS,
     drift_banner_text,
     drift_banner_time,
+    drift_compact_label,
     expanded_keys_for,
     expansion_mode,
     filter_from_controls,
@@ -155,15 +156,6 @@ def _apply_checked(state: dict[str, Any], ids: list[int], checked: bool) -> None
         target.difference_update(ids)
 
 
-_DRIFT_LABELS: dict[str, str] = {
-    "valid": "Up to date",
-    "drifted": "Out of date",
-    "error": "Check failed",
-    "unknown": "Not checked yet",
-    "checking": "Checking…",
-    "syncing": "Syncing with Uwazi…",
-}
-
 _DRIFT_DOT_COLORS: dict[str, str] = {
     "valid": "var(--uw-success)",
     "drifted": "var(--uw-emphasis)",
@@ -204,19 +196,22 @@ def _apply_drift_state(
         return
     if syncing:
         key = "syncing"
-        self_text = _DRIFT_LABELS[key]
+        self_text = drift_compact_label(key)
         full_text = drift_banner_text(status="unknown", detail=None, syncing=True)
     elif checking:
         key = "checking"
-        self_text = _DRIFT_LABELS[key]
+        self_text = drift_compact_label(key)
         full_text = drift_banner_text(status="unknown", detail=None, checking=True)
     elif stored is None:
         key = "unknown"
-        self_text = _DRIFT_LABELS[key]
+        self_text = drift_compact_label(key)
         full_text = drift_banner_text(status="unknown", detail=None)
     else:
         key = str(stored.status.value)
-        self_text = _DRIFT_LABELS.get(key, "Not checked yet") + drift_banner_time(stored.checked_at)
+        # A window-limited VALID check says "(limited)" beside its time: the
+        # check ran and found no recent changes, but it could not compare the
+        # whole template. The tooltip keeps the full sentence.
+        self_text = drift_compact_label(key, stored.detail) + drift_banner_time(stored.checked_at)
         full_text = drift_banner_text(status=key, detail=stored.detail)
     label.text = self_text
     label.style(replace=f"color: {_DRIFT_TEXT_COLORS.get(key, 'var(--uw-ink-tertiary)')};")
@@ -1025,7 +1020,7 @@ def _drift_banner(state: dict[str, Any]) -> None:
     """
     with ui.row().classes("items-center gap-2 no-wrap sync-status"):
         state["_drift_icon"] = ui.element("span").classes("sync-dot")
-        state["_drift_label"] = ui.label(_DRIFT_LABELS["unknown"]).classes("sync-label")
+        state["_drift_label"] = ui.label(drift_compact_label("unknown")).classes("sync-label")
         with state["_drift_label"]:
             state["_drift_tooltip"] = ui.tooltip("")
         state["_drift_sync_button"] = (
