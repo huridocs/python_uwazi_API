@@ -63,20 +63,37 @@ class DriftMixin:
         baseline_max_edit_date: int | None = None,
         live_count: int | None = None,
         detail: str | None = None,
+        modified_count: int = 0,
+        files_count: int = 0,
+        new_count: int = 0,
+        missing_count: int = 0,
     ) -> None:
-        """Upsert the run's last-check outcome (the banner reads this)."""
+        """Upsert the run's last-check outcome (the banner reads this).
+
+        The four change counts are stored beside the prose ``detail`` so the
+        header can name the change without parsing a sentence. A verdict that
+        is not DRIFTED stores zeros: the counts describe the last drift, not
+        stale evidence from an earlier check.
+        """
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO drift_state (run_id, status, baseline_max_edit_date, live_count, checked_at, checked_by, detail)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO drift_state (
+                    run_id, status, baseline_max_edit_date, live_count, checked_at, checked_by, detail,
+                    modified_count, files_count, new_count, missing_count
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     status = excluded.status,
                     baseline_max_edit_date = excluded.baseline_max_edit_date,
                     live_count = excluded.live_count,
                     checked_at = excluded.checked_at,
                     checked_by = excluded.checked_by,
-                    detail = excluded.detail
+                    detail = excluded.detail,
+                    modified_count = excluded.modified_count,
+                    files_count = excluded.files_count,
+                    new_count = excluded.new_count,
+                    missing_count = excluded.missing_count
                 """,
                 (
                     run_id,
@@ -86,6 +103,10 @@ class DriftMixin:
                     self._dt_text(checked_at),
                     checked_by,
                     detail,
+                    modified_count,
+                    files_count,
+                    new_count,
+                    missing_count,
                 ),
             )
             self._conn.commit()
@@ -104,6 +125,10 @@ class DriftMixin:
             checked_at=self._dt_from_text(row["checked_at"]),
             checked_by=row["checked_by"],
             detail=row["detail"],
+            modified_count=int(row["modified_count"] or 0),
+            files_count=int(row["files_count"] or 0),
+            new_count=int(row["new_count"] or 0),
+            missing_count=int(row["missing_count"] or 0),
         )
 
     def drift_mark_stale(self, run_id: str) -> None:

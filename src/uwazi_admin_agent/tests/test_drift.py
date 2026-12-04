@@ -161,7 +161,7 @@ def test_banner_texts() -> None:
         "Up to date — no changes in Uwazi since the last sync"
     )
     assert drift_banner_text(status=DriftStatus.DRIFTED.value, detail="3 modified in uwazi") == (
-        "Out of date — Uwazi changed since the last sync — 3 modified in uwazi"
+        "Out of date — 3 modified in uwazi. Sync with Uwazi to update this table."
     )
     assert drift_banner_text(status=DriftStatus.ERROR.value, detail="boom") == "Drift check failed — boom"
     # checking wins over any verdict
@@ -551,3 +551,71 @@ def test_a_missing_baseline_is_captured_by_the_check_itself(tmp_path) -> None:
     assert store.drift_baseline("run-1"), "the check must capture the missing baseline"
     assert state.status is DriftStatus.VALID
     assert state.detail is not None and state.detail.startswith("limited check:")
+
+
+def test_drift_state_round_trips_the_structured_change_counts(tmp_path) -> None:
+    """The header reads counts, not the prose detail: they must survive storage."""
+    from uwazi_admin_agent.domain.drift import DriftStatus
+
+    store = _store_with_rows(tmp_path, ("en",))
+    store.set_drift_state(
+        "run-1",
+        status=DriftStatus.DRIFTED,
+        checked_at=_now(),
+        checked_by="auto",
+        detail="2 modified in uwazi, 1 new in uwazi",
+        modified_count=2,
+        new_count=1,
+        missing_count=3,
+        files_count=4,
+    )
+
+    state = store.drift_state("run-1")
+
+    assert state is not None
+    assert state.status is DriftStatus.DRIFTED
+    assert (state.modified_count, state.new_count, state.missing_count, state.files_count) == (2, 1, 3, 4)
+    assert state.change_count() == 10
+
+
+def test_a_drifted_check_persists_what_changed(tmp_path) -> None:
+    """The compact header label needs counts, so the check stores them."""
+    from uwazi_admin_agent.domain.drift import DriftStatus
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+    store.replace_drift_baseline(
+        "run-1",
+        [
+            drift_service.DriftBaselineRow(
+                run_id="run-1",
+                shared_id="a",
+                language="en",
+                edit_date=10,
+                captured_at=_now(),
+            )
+        ],
+    )
+    store.set_drift_state(
+        "run-1",
+        status=DriftStatus.VALID,
+        checked_at=_now(),
+        checked_by="sync",
+        live_count=12_000,
+    )
+
+    state = drift_service.check_drift(
+        store,
+        _WindowProbe(recent={"a": 99}),
+        _ManifestStore(),
+        None,
+        None,
+        lambda _name: "tpl-1",
+        "run-1",
+        by="manual",
+    )
+
+    assert state.status is DriftStatus.DRIFTED
+    assert state.modified_count == 1
+    assert state.new_count == 0
+    assert state.change_count() == 1

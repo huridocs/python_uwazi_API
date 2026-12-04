@@ -124,6 +124,12 @@ class BaseMixin:
             pass_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(prediction_pass)")}
             if pass_columns and "refused_commit" not in pass_columns:
                 self._conn.execute("ALTER TABLE prediction_pass ADD COLUMN refused_commit INTEGER NOT NULL DEFAULT 0")
+            drift_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(drift_state)")}
+            for column in ("modified_count", "files_count", "new_count", "missing_count"):
+                if column not in drift_columns:
+                    # Legacy verdicts have no structured breakdown: 0 means
+                    # "not recorded", and the UI falls back to the prose detail.
+                    self._conn.execute(f"ALTER TABLE drift_state ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
             self._migrate_attempts_to_single_pass()
             # Retired rows the current lifecycle does not have at all (see the
             # docstring): they cannot be read back and no longer describe work.

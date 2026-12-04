@@ -588,6 +588,10 @@ def check_drift(
                     baseline_max_edit_date=baseline_max_edit_date,
                     live_count=live_count_stored,
                     detail=summary,
+                    modified_count=len(report.modified),
+                    files_count=len(report.files),
+                    new_count=len(report.new),
+                    missing_count=len(report.missing),
                 )
                 return store.drift_state(run_id) or DriftStateRow(run_id=run_id, status=status, checked_at=now)
             except Exception as exc:

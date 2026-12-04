@@ -598,7 +598,19 @@ def test_drift_compact_label_marks_a_window_limited_valid_check() -> None:
         "Up to date (limited)"
     )
     assert drift_compact_label("error", "no baseline") == "Check failed"
-    assert drift_compact_label("drifted", "2 modified") == "Out of date"
+    assert drift_compact_label("drifted", "2 modified") == "Out of date — Sync with Uwazi"
+
+
+def test_drift_compact_label_names_the_changes_and_the_action() -> None:
+    from uwazi_admin_agent.drivers.web.review_view import drift_change_summary, drift_compact_label
+
+    counts = {"new": 2, "modified": 1, "missing": 1, "files": 1}
+    assert drift_change_summary(counts) == "2 new, 1 modified, 1 deleted, 1 with file changes"
+    assert drift_compact_label("drifted", "2 modified", counts) == (
+        "2 new, 1 modified, 1 deleted, 1 with file changes — Sync with Uwazi"
+    )
+    assert drift_change_summary({"new": 0, "modified": 0}) == ""
+    assert drift_compact_label("drifted") == "Out of date — Sync with Uwazi"
 
 
 def test_filter_from_controls_maps_date_ranges_to_epoch_bounds() -> None:

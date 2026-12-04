@@ -94,6 +94,26 @@ class DriftStateRow(BaseModel):
         default=None,
         description="Short human summary of the last check ('3 modified, 1 new'), or the error text.",
     )
+    modified_count: int = Field(
+        default=0,
+        description="Entities modified in Uwazi at the last DRIFTED check (0 for other verdicts).",
+    )
+    files_count: int = Field(
+        default=0,
+        description="Entities whose file set changed at the last DRIFTED check (0 for other verdicts).",
+    )
+    new_count: int = Field(
+        default=0,
+        description="Entities created in Uwazi since the baseline at the last DRIFTED check.",
+    )
+    missing_count: int = Field(
+        default=0,
+        description="Baseline entities deleted in Uwazi at the last DRIFTED check.",
+    )
+
+    def change_count(self) -> int:
+        """How many entities changed, in any of the four ways (pure)."""
+        return self.modified_count + self.files_count + self.new_count + self.missing_count
 
 
 class DriftBaselineRow(BaseModel):

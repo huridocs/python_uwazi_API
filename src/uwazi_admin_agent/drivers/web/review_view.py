@@ -957,19 +957,58 @@ DRIFT_SYNC_TOOLTIP: str = (
 DRIFT_CHECK_HINT: str = "Click to check for drift now."
 
 
-def drift_compact_label(status: str, detail: str | None = None) -> str:
+def drift_change_summary(counts: Mapping[str, int] | None) -> str:
+    """The header's compact change counts, e.g. ``2 new, 1 modified`` (pure).
+
+    ``counts`` carries the four drift kinds the check recorded
+    (``new``/``modified``/``missing``/``files``). New comes first because the
+    operator's first question is what appeared in Uwazi since the table was
+    built; zero counts are omitted so a clean dimension never adds noise. An
+    empty/absent breakdown returns ``""`` — the caller then falls back to the
+    plain "Out of date" wording, never to a made-up zero.
+    """
+    if not counts:
+        return ""
+    parts: list[str] = []
+    new = int(counts.get("new", 0) or 0)
+    if new:
+        parts.append(f"{new} new")
+    modified = int(counts.get("modified", 0) or 0)
+    if modified:
+        parts.append(f"{modified} modified")
+    missing = int(counts.get("missing", 0) or 0)
+    if missing:
+        parts.append(f"{missing} deleted")
+    files = int(counts.get("files", 0) or 0)
+    if files:
+        parts.append(f"{files} with file changes")
+    return ", ".join(parts)
+
+
+def drift_compact_label(
+    status: str,
+    detail: str | None = None,
+    counts: Mapping[str, int] | None = None,
+) -> str:
     """The header's short drift label for one verdict (pure).
 
     A limited VALID check (a template larger than Uwazi's 10,000-hit search
     window) says so: the check did run and did find no recent changes, but it
     compared only the recently edited prefix instead of failing outright with
     "Check failed".
+
+    A DRIFTED verdict names what changed and what to do about it — the counts
+    plus "Sync with Uwazi" — instead of a bare "Out of date · checked 13:31"
+    that made the operator open the tooltip to learn whether anything had
+    actually changed. Legacy verdicts without counts keep the plain label.
     """
     if status == "valid" and (detail or "").startswith(DRIFT_LIMITED_MARKER):
         return "Up to date (limited)"
+    if status == "drifted":
+        summary = drift_change_summary(counts)
+        return f"{summary} — Sync with Uwazi" if summary else "Out of date — Sync with Uwazi"
     return {
         "valid": "Up to date",
-        "drifted": "Out of date",
         "error": "Check failed",
         "unknown": "Not checked yet",
         "checking": "Checking…",
@@ -983,22 +1022,26 @@ def drift_banner_text(
     detail: str | None,
     checking: bool = False,
     syncing: bool = False,
+    counts: Mapping[str, int] | None = None,
 ) -> str:
-    """The status line above the review table (pure).
+    """The full drift sentence shown in the header's tooltip (pure).
 
     ``syncing=True`` wins over everything (the table is being re-read);
     ``checking=True`` wins over any stored verdict (a check is running right
-    now); otherwise the stored verdict speaks, with the check's detail after
-    an em dash.
+    now); otherwise the stored verdict speaks. A DRIFTED verdict ends with the
+    action that fixes it, so the tooltip and the compact label agree.
     """
     if syncing:
         return "Syncing with Uwazi…"
     if checking:
         return "Checking drift…" if not detail else f"Checking drift… (last check: {detail})"
+    if status == "drifted":
+        summary = detail or drift_change_summary(counts)
+        base = f"Out of date — {summary or 'Uwazi changed since the last sync'}."
+        return f"{base} Sync with Uwazi to update this table."
     text = {
         "unknown": "Drift not checked yet",
         "valid": "Up to date — no changes in Uwazi since the last sync",
-        "drifted": "Out of date — Uwazi changed since the last sync",
         "error": "Drift check failed",
     }.get(status, "Drift not checked yet")
     if detail:

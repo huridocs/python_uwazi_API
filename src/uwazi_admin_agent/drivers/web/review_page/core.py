@@ -209,11 +209,17 @@ def _apply_drift_state(
         full_text = drift_banner_text(status="unknown", detail=None)
     else:
         key = str(stored.status.value)
+        counts = {
+            "new": stored.new_count,
+            "modified": stored.modified_count,
+            "missing": stored.missing_count,
+            "files": stored.files_count,
+        }
         # A window-limited VALID check says "(limited)" beside its time: the
         # check ran and found no recent changes, but it could not compare the
         # whole template. The tooltip keeps the full sentence.
-        self_text = drift_compact_label(key, stored.detail) + drift_banner_time(stored.checked_at)
-        full_text = drift_banner_text(status=key, detail=stored.detail)
+        self_text = drift_compact_label(key, stored.detail, counts) + drift_banner_time(stored.checked_at)
+        full_text = drift_banner_text(status=key, detail=stored.detail, counts=counts)
     label.text = self_text
     label.style(replace=f"color: {_DRIFT_TEXT_COLORS.get(key, 'var(--uw-ink-tertiary)')};")
     if dot is not None and not dot.is_deleted:

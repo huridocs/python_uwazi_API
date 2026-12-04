@@ -52,8 +52,12 @@ class DriftStorePort(Protocol):
         baseline_max_edit_date: int | None = None,
         live_count: int | None = None,
         detail: str | None = None,
+        modified_count: int = 0,
+        files_count: int = 0,
+        new_count: int = 0,
+        missing_count: int = 0,
     ) -> None:
-        """Upsert the last-check verdict."""
+        """Upsert the last-check verdict (including the structured change counts)."""
         ...
 
     def drift_state(self, run_id: str) -> DriftStateRow | None:

@@ -78,7 +78,11 @@ CREATE TABLE IF NOT EXISTS drift_state (
     live_count INTEGER,
     checked_at TEXT,
     checked_by TEXT,
-    detail TEXT
+    detail TEXT,
+    modified_count INTEGER NOT NULL DEFAULT 0,
+    files_count INTEGER NOT NULL DEFAULT 0,
+    new_count INTEGER NOT NULL DEFAULT 0,
+    missing_count INTEGER NOT NULL DEFAULT 0
 );
 """
 
