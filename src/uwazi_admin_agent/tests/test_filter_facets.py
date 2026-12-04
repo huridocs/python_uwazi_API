@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from uwazi_admin_agent.domain.suggestion import OperationReviewRow, Suggestion
 from uwazi_admin_agent.drivers.web.operations_view import operation_open_url, operation_row
 from uwazi_admin_agent.drivers.web.review_view import (
+    filter_has_choices,
     filter_options,
     language_filter_options,
     property_filter_options,
@@ -84,6 +85,26 @@ def test_a_selected_property_that_lost_every_row_is_kept_at_zero() -> None:
 def test_the_language_dropdown_uses_the_same_rules() -> None:
     assert language_filter_options({"es": 2}, "") == {"": "Any language", "es": "es (2)"}
     assert language_filter_options({"es": 0}, "") == {"": "Any language"}
+
+
+def test_a_single_choice_filter_is_hidden() -> None:
+    """One property/language means nothing to switch to; the control is omitted."""
+    one_property = property_filter_options({"rec": "Rec"}, {"rec": 4}, "")
+    assert filter_has_choices(one_property) is False
+
+    two_properties = property_filter_options({"rec": "Rec"}, {"rec": 4, "state": 2}, "")
+    assert filter_has_choices(two_properties) is True
+
+    assert filter_has_choices(language_filter_options({}, "")) is False
+    assert filter_has_choices(language_filter_options({"en": 4}, "")) is False
+    assert filter_has_choices(language_filter_options({"en": 4, "es": 2}, "")) is True
+
+
+def test_a_selected_only_option_does_not_keep_a_single_choice_filter_visible() -> None:
+    """The selected value must not make a one-option control look useful."""
+    options = property_filter_options({"rec": "Rec"}, {}, "rec")
+    assert options == {"": "Any property", "rec": "Rec (0)"}
+    assert filter_has_choices(options) is False
 
 
 # --- create-row display -----------------------------------------------------

@@ -12,7 +12,7 @@ Keeping this module free of NiceGUI imports is what makes it directly testable.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
 from uwazi_admin_agent.domain.entity_dates import date_range_label, date_range_ms
@@ -665,6 +665,17 @@ def language_filter_options(
     return options
 
 
+def filter_has_choices(options: Mapping[str, str], *, empty_key: str = "") -> bool:
+    """Whether a single-value filter is worth showing (pure).
+
+    A dropdown with only its "Any …" entry (or one real value) cannot narrow
+    anything: showing it adds a control that never changes the table. The review
+    page renders the Property and Language selects only when there is a real
+    choice; their state stays empty so no hidden filter can keep narrowing.
+    """
+    return len([key for key in options if key != empty_key]) > 1
+
+
 def filter_from_controls(
     *,
     status: str | list[str] = "",
@@ -1114,6 +1125,7 @@ __all__ = [
     "entity_open_url",
     "entity_language_key",
     "filter_from_controls",
+    "filter_has_choices",
     "filter_options",
     "format_cost",
     "match_label",

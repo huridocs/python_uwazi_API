@@ -18,6 +18,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     OP_LABELS,
     date_range_label,
     filter_from_controls,
+    filter_has_choices,
     filter_options,
     language_filter_options,
     property_filter_options,
@@ -560,6 +561,24 @@ def _filter_bar(state: dict[str, Any]) -> None:
     types_by_template = _template_types(state["run_id"])
     state["_template_types"] = types_by_template
     state["_types"] = _merged_types(types_by_template)
+    # A single-value dropdown is only useful when it has something to switch
+    # between. Decide from the WHOLE run (not the current facet, which could
+    # leave one visible property): one property / one language / no language
+    # rows means the select is omitted entirely, and its filter stays empty so
+    # the table is not narrowed by a control the operator cannot see.
+    overall_counts = get_filter_counts(
+        page_instance_url(),
+        state["run_id"],
+        filter_from_controls(limit=100000),
+    )
+    show_property = filter_has_choices(
+        property_filter_options(state["_labels"], overall_counts.get("property", {}), "")
+    )
+    show_language = filter_has_choices(language_filter_options(overall_counts.get("language", {}), ""))
+    if not show_property:
+        state["property"] = ""
+    if not show_language:
+        state["language"] = ""
     counts = get_filter_counts(
         page_instance_url(),
         state["run_id"],
@@ -575,28 +594,30 @@ def _filter_bar(state: dict[str, Any]) -> None:
     language_options[""] = "Any language"
 
     with ui.row().classes("uw-filter-row w-full items-stretch gap-3 wrap"):
-        with ui.element("div").classes("filter-box").style("width:248px"):
-            ui.label("Property").classes("filter-caption")
-            state["_property_select"] = (
-                ui.select(
-                    property_options,
-                    value=state["property"],
-                    on_change=lambda e: _set_filter(state, "property", e.value or ""),
+        if show_property:
+            with ui.element("div").classes("filter-box").style("width:248px"):
+                ui.label("Property").classes("filter-caption")
+                state["_property_select"] = (
+                    ui.select(
+                        property_options,
+                        value=state["property"],
+                        on_change=lambda e: _set_filter(state, "property", e.value or ""),
+                    )
+                    .props("borderless dense hide-bottom-space options-dense")
+                    .classes("filter-select w-full")
                 )
-                .props("borderless dense hide-bottom-space options-dense")
-                .classes("filter-select w-full")
-            )
-        with ui.element("div").classes("filter-box").style("width:180px"):
-            ui.label("Language").classes("filter-caption")
-            state["_language_select"] = (
-                ui.select(
-                    language_options,
-                    value=state["language"],
-                    on_change=lambda e: _set_filter(state, "language", e.value or ""),
+        if show_language:
+            with ui.element("div").classes("filter-box").style("width:180px"):
+                ui.label("Language").classes("filter-caption")
+                state["_language_select"] = (
+                    ui.select(
+                        language_options,
+                        value=state["language"],
+                        on_change=lambda e: _set_filter(state, "language", e.value or ""),
+                    )
+                    .props("borderless dense hide-bottom-space options-dense")
+                    .classes("filter-select w-full")
                 )
-                .props("borderless dense hide-bottom-space options-dense")
-                .classes("filter-select w-full")
-            )
         # Operation and Status are MULTI-selects: an operator often wants to
         # see two statuses (or two operations) at once. An empty selection is
         # the unfiltered state; the placeholder says so.
