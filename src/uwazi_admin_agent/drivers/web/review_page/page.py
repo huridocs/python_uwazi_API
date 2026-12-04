@@ -16,6 +16,7 @@ from uwazi_admin_agent.drivers.web.operation_gate import (
 from uwazi_admin_agent.drivers.web.prompt_chat_dialog import prompt_chat_dialog
 from uwazi_admin_agent.drivers.web.review_view import (
     OP_LABELS,
+    date_range_label,
     filter_from_controls,
     filter_options,
     language_filter_options,
@@ -312,6 +313,11 @@ def _build_page(run_id: str) -> None:
         "property": "",
         "language": "",
         "text": "",
+        # The entity-date filters (Uwazi creationDate/editDate): None = no
+        # constraint, else {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"} (either
+        # bound may be absent; a single day is an inclusive one-day range).
+        "date_added": None,
+        "date_modified": None,
         # The filter row is visible when the page opens; the free-text search
         # stays behind the settings menu (the dropdowns are the normal way to
         # narrow a run, a text scan is an occasional tool).
@@ -619,10 +625,69 @@ def _filter_bar(state: dict[str, Any]) -> None:
             )
             status_placeholder = ui.label("Any status").classes("filter-placeholder")
             status_placeholder.bind_visibility_from(state["_status_select"], "value", backward=lambda v: not v)
+        _date_filter(state, "date_added", "Date added")
+        _date_filter(state, "date_modified", "Date modified")
         with ui.row().classes("items-center gap-3 no-wrap ml-auto"):
             ui.button("Reset", on_click=lambda: _reset_filters(state)).props("flat dense no-caps").classes("reset-link")
             _expand_all_button(state)
     _validation_filter_hint(state)
+
+
+def _date_filter(state: dict[str, Any], key: str, caption: str) -> None:
+    """One entity-date filter: a button showing the range and a calendar menu.
+
+    The two supported dimensions are Uwazi's own ``creationDate`` ("Date added")
+    and ``editDate`` ("Date modified"). The picker is a RANGE calendar: one
+    click selects a specific day, two clicks a span, and a bound can be omitted
+    (a one-ended range). The button always states the active range so a filtered
+    table is never mistaken for the whole run.
+    """
+    current = state.get(key) or None
+    with ui.element("div").classes("filter-box").style("width:230px"):
+        ui.label(caption).classes("filter-caption")
+        button = (
+            ui.button(date_range_label(current), icon="date_range")
+            .props("borderless dense no-caps")
+            .classes("filter-select w-full")
+        )
+        with ui.menu().classes("q-pa-sm"):
+            picker = ui.date(value=current, on_change=lambda e, k=key: _set_date_filter(state, k, e.value)).props(
+                "range minimal"
+            )
+            ui.button("Clear", icon="clear", on_click=lambda k=key: _clear_date_filter(state, k)).props("flat dense no-caps")
+        state[f"_{key}_button"] = button
+        state[f"_{key}_picker"] = picker
+
+
+def _set_date_filter(state: dict[str, Any], key: str, value: Any) -> None:
+    """Store one picked day/range and refresh the filtered table."""
+    if state.get("_suppress_filter_events"):
+        return
+    state[key] = value if isinstance(value, dict) and (value.get("from") or value.get("to")) else None
+    button = state.get(f"_{key}_button")
+    if button is not None and not button.is_deleted:
+        button.text = date_range_label(state[key])
+    state["offset"] = 0
+    _reset_global_selection(state)
+    _refresh_all(state)
+
+
+def _clear_date_filter(state: dict[str, Any], key: str) -> None:
+    """Drop one date filter (the menu's Clear action)."""
+    picker = state.get(f"_{key}_picker")
+    if picker is not None and not picker.is_deleted:
+        state["_suppress_filter_events"] = True
+        try:
+            picker.value = None
+        finally:
+            state["_suppress_filter_events"] = False
+    state[key] = None
+    button = state.get(f"_{key}_button")
+    if button is not None and not button.is_deleted:
+        button.text = date_range_label(None)
+    state["offset"] = 0
+    _reset_global_selection(state)
+    _refresh_all(state)
 
 
 def _validation_filter_hint(state: dict[str, Any]) -> None:
@@ -679,6 +744,8 @@ def _reset_filters(state: dict[str, Any]) -> None:
             "property": "",
             "language": "",
             "text": "",
+            "date_added": None,
+            "date_modified": None,
             "offset": 0,
         }
     )
@@ -697,6 +764,13 @@ def _reset_filters(state: dict[str, Any]) -> None:
         text_input = state.get("_text_input")
         if text_input is not None and not text_input.is_deleted:
             text_input.value = ""
+        for key in ("date_added", "date_modified"):
+            picker = state.get(f"_{key}_picker")
+            if picker is not None and not picker.is_deleted:
+                picker.value = None
+            button = state.get(f"_{key}_button")
+            if button is not None and not button.is_deleted:
+                button.text = date_range_label(None)
     finally:
         state["_suppress_filter_events"] = False
     _reset_global_selection(state)

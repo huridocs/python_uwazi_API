@@ -242,6 +242,21 @@ class Suggestion(BaseModel):
             "exactly what it was."
         ),
     )
+    entity_created_ms: int | None = Field(
+        default=None,
+        description=(
+            "The entity's Uwazi creationDate in epoch milliseconds (the review filters' 'Date added'). "
+            "None for rows recorded before the field existed (a Sync fills it) and for creates that have "
+            "no entity yet."
+        ),
+    )
+    entity_modified_ms: int | None = Field(
+        default=None,
+        description=(
+            "The entity's Uwazi editDate in epoch milliseconds (the review filters' 'Date modified'). "
+            "None when the planning read did not carry it (legacy rows) or the entity does not exist yet."
+        ),
+    )
     source_shared_id: str | None = Field(
         default=None,
         description=(
@@ -534,6 +549,22 @@ class SuggestionFilter(BaseModel):
             "The language-independent rows (language IS NULL) are never matched by it — "
             "they are their own group. An explicit empty list matches NOTHING."
         ),
+    )
+    created_from_ms: int | None = Field(
+        default=None,
+        description="Only entities created at/after this epoch-ms instant (the 'Date added' filter's from-bound).",
+    )
+    created_to_ms: int | None = Field(
+        default=None,
+        description="Only entities created at/before this epoch-ms instant (the 'Date added' filter's to-bound).",
+    )
+    modified_from_ms: int | None = Field(
+        default=None,
+        description="Only entities modified at/after this epoch-ms instant (the 'Date modified' filter's from-bound).",
+    )
+    modified_to_ms: int | None = Field(
+        default=None,
+        description="Only entities modified at/before this epoch-ms instant (the 'Date modified' filter's to-bound).",
     )
     suggestion_ids: list[int] | None = Field(
         default=None,

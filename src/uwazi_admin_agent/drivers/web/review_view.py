@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
+from uwazi_admin_agent.domain.entity_dates import date_range_label, date_range_ms
 from uwazi_admin_agent.domain.metadata_diff import (
     format_metadata_value,
     format_property_value,
@@ -674,6 +675,8 @@ def filter_from_controls(
     offset: int = 0,
     limit: int = 25,
     shared_ids: list[str] | None = None,
+    date_added: dict[str, str] | None = None,
+    date_modified: dict[str, str] | None = None,
     sort_by: str = "recorded",
     sort_desc: bool = False,
 ) -> SuggestionFilter:
@@ -712,9 +715,15 @@ def filter_from_controls(
             else:
                 display_statuses.append(value)
     ops = _selection(op)
+    created_from, created_to = date_range_ms(date_added)
+    modified_from, modified_to = date_range_ms(date_modified)
     return SuggestionFilter(
         display_status=list(dict.fromkeys(display_statuses)) or None,
         matches=list(dict.fromkeys(match_verdicts)) or None,
+        created_from_ms=created_from,
+        created_to_ms=created_to,
+        modified_from_ms=modified_from,
+        modified_to_ms=modified_to,
         op=ops,
         property_name=property_name or None,
         text=(text or "").strip() or None,
@@ -1090,6 +1099,7 @@ __all__ = [
     "cost_card_value",
     "discard_confirmation",
     "DRIFT_LIMITED_MARKER",
+    "date_range_label",
     "drift_banner_text",
     "drift_compact_label",
     "drift_banner_time",

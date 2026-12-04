@@ -88,6 +88,8 @@ def _reconciled_values(old: Any, suggestion: Suggestion, now_text: str) -> tuple
         or (_value_from_json(old["basis"]) or []) != suggestion.basis
         or old["context"] != suggestion.context
         or old["source_shared_id"] != suggestion.source_shared_id
+        or old["entity_created_ms"] != suggestion.entity_created_ms
+        or old["entity_modified_ms"] != suggestion.entity_modified_ms
     )
     values = (
         suggestion.op,
@@ -107,6 +109,8 @@ def _reconciled_values(old: Any, suggestion: Suggestion, now_text: str) -> tuple
         _json_or_none(suggestion.basis) if suggestion.basis else None,
         suggestion.context,
         suggestion.source_shared_id,
+        suggestion.entity_created_ms,
+        suggestion.entity_modified_ms,
         1 if suggestion.is_validation else 0,
         suggestion.created_shared_id or old["created_shared_id"],
         reviewed_at,
@@ -155,6 +159,8 @@ class WritesMixin:
                 _json_or_none(s.basis) if s.basis else None,
                 s.context,
                 s.source_shared_id,
+                s.entity_created_ms,
+                s.entity_modified_ms,
                 s.discard_reason,
                 _dt_to_text(s.reviewed_at),
                 _dt_to_text(s.created_at),
@@ -169,8 +175,9 @@ class WritesMixin:
                     (run_id, shared_id, entity_title, template_name, op, language, property_name,
                      detail_key, proposed_value, current_value, skip_reason, match_state, merge_source_ids,
                      merge_files, status, is_validation, created_shared_id, rejected_values,
-                     selected_values, basis, context, source_shared_id, discard_reason, reviewed_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     selected_values, basis, context, source_shared_id, entity_created_ms,
+                     entity_modified_ms, discard_reason, reviewed_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (run_id, shared_id, op, ifnull(language, ''), ifnull(property_name, ''),
                              ifnull(detail_key, ''))
                 DO UPDATE SET
@@ -185,6 +192,8 @@ class WritesMixin:
                     basis = excluded.basis,
                     context = excluded.context,
                     source_shared_id = excluded.source_shared_id,
+                    entity_created_ms = excluded.entity_created_ms,
+                    entity_modified_ms = excluded.entity_modified_ms,
                     is_validation = excluded.is_validation,
                     created_shared_id = COALESCE(excluded.created_shared_id, suggestion.created_shared_id)
                 """,
@@ -318,7 +327,8 @@ class WritesMixin:
                                proposed_value = ?, current_value = ?, skip_reason = ?, match_state = ?,
                                merge_source_ids = ?, merge_files = ?, status = ?,
                                discard_reason = ?, rejected_values = ?, selected_values = ?, basis = ?,
-                               context = ?, source_shared_id = ?, is_validation = ?, created_shared_id = ?,
+                               context = ?, source_shared_id = ?, entity_created_ms = ?,
+                               entity_modified_ms = ?, is_validation = ?, created_shared_id = ?,
                                reviewed_at = ?
                          WHERE id = ?
                         """,

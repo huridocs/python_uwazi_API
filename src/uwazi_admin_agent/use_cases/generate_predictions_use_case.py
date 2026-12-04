@@ -34,6 +34,7 @@ from typing import Any
 from loguru import logger
 
 from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE
+from uwazi_admin_agent.domain.entity_dates import epoch_ms
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmUsage
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome, plan_outcome, plan_refusal
 from uwazi_admin_agent.domain.property_evidence import basis_context_text
@@ -200,6 +201,14 @@ def _apply_hydration(
         if raw is None:
             continue
         updates: dict[str, Any] = {}
+        # The entity's own dates feed the "Date added" / "Date modified" filters;
+        # a raw carries them as Uwazi epochs, a for_each_entity snapshot as ISO.
+        created_ms = epoch_ms(raw.get("creationDate"))
+        modified_ms = epoch_ms(raw.get("editDate"))
+        if created_ms is not None:
+            updates["entity_created_ms"] = created_ms
+        if modified_ms is not None:
+            updates["entity_modified_ms"] = modified_ms
         if suggestion.basis and not suggestion.context:
             # The value was inferred from the entity's OWN data, so there is no
             # document passage to show. The evidence IS those properties' live
@@ -318,6 +327,8 @@ def hydrate_current_values(
                     "metadata": snapshot.get("metadata") or {},
                     "language": language,
                     "template": snapshot.get("template_name"),
+                    "creationDate": snapshot.get("creation_date"),
+                    "editDate": snapshot.get("edit_date"),
                 }
             else:
                 pairs.add((suggestion.shared_id, language))

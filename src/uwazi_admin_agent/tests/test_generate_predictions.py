@@ -695,3 +695,51 @@ def test_hydration_never_overwrites_a_recorded_context_with_basis() -> None:
     _apply_hydration(rows, raws, default_language="en")
 
     assert rows[0].context == "The paragraph naming Iceland."
+
+
+def test_hydration_records_the_entity_dates_for_the_review_filters() -> None:
+    """The "Date added"/"Date modified" filters read the entity's own dates."""
+    rows = [
+        Suggestion(
+            run_id="r",
+            shared_id="s1",
+            op="update",
+            property_name="excerpt",
+            language="en",
+            proposed_value="new",
+        )
+    ]
+    raws = {
+        ("s1", "en"): {
+            "sharedId": "s1",
+            "language": "en",
+            "title": "T",
+            "metadata": {"excerpt": [{"value": "old"}]},
+            "creationDate": 1_700_000_000_000,
+            "editDate": 1_700_000_001_000,
+        },
+    }
+
+    _apply_hydration(rows, raws, default_language="en")
+
+    assert rows[0].entity_created_ms == 1_700_000_000_000
+    assert rows[0].entity_modified_ms == 1_700_000_001_000
+
+
+def test_hydration_accepts_iso_dates_from_streaming_snapshots() -> None:
+    rows = [Suggestion(run_id="r", shared_id="s1", op="update", property_name="excerpt", language="en")]
+    raws = {
+        ("s1", "en"): {
+            "sharedId": "s1",
+            "language": "en",
+            "title": "T",
+            "metadata": {},
+            "creationDate": "2026-01-05T00:00:00Z",
+            "editDate": "2026-01-05T00:00:00Z",
+        },
+    }
+
+    _apply_hydration(rows, raws, default_language="en")
+
+    assert rows[0].entity_created_ms == rows[0].entity_modified_ms
+    assert rows[0].entity_created_ms is not None

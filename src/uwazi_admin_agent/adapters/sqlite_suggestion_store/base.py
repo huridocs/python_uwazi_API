@@ -115,6 +115,12 @@ class BaseMixin:
                 # Legacy create rows were never re-pointed at the entity a Run
                 # minted; they keep showing their placeholder until re-run.
                 self._conn.execute("ALTER TABLE suggestion ADD COLUMN created_shared_id TEXT")
+            if "entity_created_ms" not in columns:
+                # Legacy rows have no entity date: they are absent from the
+                # Date added/modified filters until the next Sync re-reads them.
+                self._conn.execute("ALTER TABLE suggestion ADD COLUMN entity_created_ms INTEGER")
+            if "entity_modified_ms" not in columns:
+                self._conn.execute("ALTER TABLE suggestion ADD COLUMN entity_modified_ms INTEGER")
             pass_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(prediction_pass)")}
             if pass_columns and "refused_commit" not in pass_columns:
                 self._conn.execute("ALTER TABLE prediction_pass ADD COLUMN refused_commit INTEGER NOT NULL DEFAULT 0")

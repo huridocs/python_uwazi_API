@@ -599,3 +599,21 @@ def test_drift_compact_label_marks_a_window_limited_valid_check() -> None:
     )
     assert drift_compact_label("error", "no baseline") == "Check failed"
     assert drift_compact_label("drifted", "2 modified") == "Out of date"
+
+
+def test_filter_from_controls_maps_date_ranges_to_epoch_bounds() -> None:
+    from uwazi_admin_agent.domain.entity_dates import date_range_ms
+
+    f = filter_from_controls(
+        date_added={"from": "2026-01-05", "to": "2026-01-05"},
+        date_modified={"from": "2025-12-01", "to": "2025-12-31"},
+    )
+    created = date_range_ms({"from": "2026-01-05", "to": "2026-01-05"})
+    modified = date_range_ms({"from": "2025-12-01", "to": "2025-12-31"})
+    assert (f.created_from_ms, f.created_to_ms) == created
+    assert (f.modified_from_ms, f.modified_to_ms) == modified
+
+
+def test_filter_from_controls_no_date_selection_is_no_constraint() -> None:
+    f = filter_from_controls()
+    assert (f.created_from_ms, f.created_to_ms, f.modified_from_ms, f.modified_to_ms) == (None, None, None, None)

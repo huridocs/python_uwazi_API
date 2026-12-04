@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS suggestion (
     basis TEXT,
     context TEXT,
     source_shared_id TEXT,
+    entity_created_ms INTEGER,
+    entity_modified_ms INTEGER,
     discard_reason TEXT,
     reviewed_at TEXT,
     created_at TEXT
@@ -423,6 +425,21 @@ def build_where(f: SuggestionFilter, run_id: str) -> tuple[str, list[Any]]:
         else:
             clause.append(f"language IN ({', '.join('?' for _ in f.languages)})")
             params.extend(f.languages)
+    if f.created_from_ms is not None:
+        # "Date added": the entity's own Uwazi creationDate. A row without one
+        # (legacy, or a create not yet applied) cannot satisfy a date bound and
+        # disappears from the filtered view until a Sync records it.
+        clause.append("entity_created_ms >= ?")
+        params.append(f.created_from_ms)
+    if f.created_to_ms is not None:
+        clause.append("entity_created_ms <= ?")
+        params.append(f.created_to_ms)
+    if f.modified_from_ms is not None:
+        clause.append("entity_modified_ms >= ?")
+        params.append(f.modified_from_ms)
+    if f.modified_to_ms is not None:
+        clause.append("entity_modified_ms <= ?")
+        params.append(f.modified_to_ms)
     if f.is_validation is not None:
         clause.append("is_validation = ?")
         params.append(1 if f.is_validation else 0)
@@ -465,6 +482,8 @@ def _row_to_suggestion(row: sqlite3.Row) -> Suggestion:
         basis=_value_from_json(row["basis"]) or [],
         context=row["context"],
         source_shared_id=row["source_shared_id"],
+        entity_created_ms=row["entity_created_ms"] if "entity_created_ms" in row.keys() else None,
+        entity_modified_ms=row["entity_modified_ms"] if "entity_modified_ms" in row.keys() else None,
         discard_reason=row["discard_reason"],
         reviewed_at=_dt_from_text(row["reviewed_at"]),
         created_at=_dt_from_text(row["created_at"]),

@@ -1199,3 +1199,62 @@ def test_op_status_counts_reports_the_badge_words(store: SqliteSuggestionStore) 
     counts = store.op_status_counts("run1")
     assert counts["status"] == {"pending": 1, "excluded": 1, "matched": 1}
     assert "skipped" not in counts["status"]
+
+
+# --- entity-date filters (issue #31) -----------------------------------------
+
+
+def _dated(shared_id: str, *, created: int | None, modified: int | None):
+    return _suggestion(shared_id=shared_id).model_copy(
+        update={"entity_created_ms": created, "entity_modified_ms": modified}
+    )
+
+
+def test_created_date_range_filters_rows_server_side(store: SqliteSuggestionStore) -> None:
+    from uwazi_admin_agent.domain.entity_dates import date_range_ms
+
+    day_5 = date_range_ms("2026-01-05")
+    day_8 = date_range_ms("2026-01-08")
+    store.add_suggestions(
+        [
+            _dated("on-day-5", created=day_5[0], modified=day_5[0]),
+            _dated("on-day-8", created=day_8[0], modified=day_8[0]),
+            _dated("legacy", created=None, modified=None),
+        ]
+    )
+    rows, total = store.query(
+        "run1",
+        SuggestionFilter(created_from_ms=day_5[0], created_to_ms=day_5[1], limit=100),
+    )
+    assert [row.shared_id for row in rows] == ["on-day-5"]
+    assert total == 1
+
+    # A one-ended range ("added after 6 January") keeps the later row only.
+    rows, total = store.query("run1", SuggestionFilter(created_from_ms=day_5[1] + 1, limit=100))
+    assert [row.shared_id for row in rows] == ["on-day-8"]
+
+
+def test_modified_date_range_filters_rows_server_side(store: SqliteSuggestionStore) -> None:
+    from uwazi_admin_agent.domain.entity_dates import date_range_ms
+
+    day_5 = date_range_ms("2026-01-05")
+    store.add_suggestions(
+        [
+            _dated("a", created=day_5[0], modified=day_5[0]),
+            _dated("b", created=day_5[0], modified=day_5[1] + 1),
+            _dated("c", created=day_5[0], modified=None),
+        ]
+    )
+    rows, total = store.query(
+        "run1",
+        SuggestionFilter(modified_from_ms=day_5[0], modified_to_ms=day_5[1], limit=100),
+    )
+    assert [row.shared_id for row in rows] == ["a"]
+    assert total == 1
+
+
+def test_the_date_columns_round_trip_through_the_store(store: SqliteSuggestionStore) -> None:
+    store.add_suggestions([_dated("s1", created=1000, modified=2000)])
+    row = store.query("run1", SuggestionFilter(limit=10))[0][0]
+    assert row.entity_created_ms == 1000
+    assert row.entity_modified_ms == 2000

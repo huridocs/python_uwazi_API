@@ -119,6 +119,11 @@ def _entity_view(entity: dict[str, Any], language: str) -> dict[str, Any]:
         "template_name": entity.get("template_name") or "",
         "language": entity.get("language") or language,
         "metadata": entity.get("metadata") or {},
+        # The entity's Uwazi dates travel with the view so the post-scan
+        # hydration can record them (the review's date filters) without a
+        # second per-entity read.
+        "creation_date": entity.get("creation_date"),
+        "edit_date": entity.get("edit_date"),
     }
 
 
@@ -139,6 +144,8 @@ def _update_payload(view: dict[str, Any], outcome: dict[str, Any], language: str
             "title": view["title"],
             "template_name": view["template_name"],
             "language": language,
+            "creation_date": view.get("creation_date"),
+            "edit_date": view.get("edit_date"),
         },
     }
     if context is not None:
