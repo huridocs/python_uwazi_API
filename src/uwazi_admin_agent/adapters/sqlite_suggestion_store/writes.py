@@ -473,7 +473,7 @@ class WritesMixin:
         ``validation.yaml``: the table kept showing that entity's regular rows,
         so the operation still read ``update`` and its Run was still offered —
         the new sample was invisible until the next scoring pass, and pressing
-        "Add to validation" looked like a no-op. There is no second row set to
+        "Add to test set" looked like a no-op. There is no second row set to
         build here: the production rows already carry the proposal, so they are
         re-marked as evidence. ``label_for_language(language)`` supplies the
         frozen label each row's ``current_value`` takes, so a validation row

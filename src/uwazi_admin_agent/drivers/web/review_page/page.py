@@ -713,7 +713,7 @@ def _validation_filter_hint(state: dict[str, Any]) -> None:
     hint = ui.label(
         "Test-set rows measure accuracy: each suggestion is compared with the value frozen when the test set "
         "was created, and is never applied. To make an entity runnable, open it and choose "
-        "“Remove from validation”."
+        "“Remove from test set”."
     ).classes("w-full text-caption text-grey-7 q-mt-none")
     select = state.get("_op_select")
     if select is not None:

@@ -905,7 +905,7 @@ def performance_visible(summary: dict[str, Any]) -> bool:
     The line exists to show a SCORE — a measured share of a held-out set, or
     the state of one that has not been scored yet. A run with no test set has
     no score, no set and no property to name, so the line is omitted entirely
-    (the wizard's "Test set" step and the entity window's "Add to validation"
+    (the wizard's "Test set" step and the entity window's "Add to test set"
     are where a set is configured). Hiding it is what the operator asked for:
     an idle "Performance — / No test set / Add a test set in the wizard" strip
     above every table reads as a broken feature, not as a missing option.

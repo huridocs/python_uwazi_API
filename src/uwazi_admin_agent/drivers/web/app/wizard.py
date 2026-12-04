@@ -603,7 +603,7 @@ def _render_test_set_step(state: dict[str, Any]) -> None:
         ui.label(
             "A test set is a few entities kept away from the AI. The finished task is scored on them, "
             "so you see how well it really works instead of how well it fits the examples the AI read. "
-            "Those entities are not changed by the task unless you promote them later."
+            "Those entities are not changed by the task unless you later remove them from the test set."
         ).classes("text-body2 text-grey-7 q-mb-md")
         # The mode lives in the STATE, not only in the widget: this render runs
         # again whenever the step is re-entered (Back from the allowance), and a

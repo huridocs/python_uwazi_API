@@ -495,7 +495,7 @@ def suboperation_row(
         # ("promote" was a verb with no button behind it).
         note = (
             "test-set row — the script's suggestion is compared with the value frozen when the test set was "
-            "created; it is never applied. Open the entity (Edit) and choose “Remove from validation” to make "
+            "created; it is never applied. Open the entity (Edit) and choose “Remove from test set” to make "
             "it runnable"
         )
     elif revert_selectable and selectable:
@@ -1220,7 +1220,7 @@ def operation_row(
             "rerun_blocked_reason": "",
             "run_title": (
                 "Test-set row — scored against the frozen value, never applied. Open the entity and choose "
-                "“Remove from validation” to make it runnable"
+                "“Remove from test set” to make it runnable"
                 if all_holdout
                 else "This row reports a result; it is display-only"
             ),

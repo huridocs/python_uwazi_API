@@ -191,7 +191,7 @@ def test_the_table_reads_a_test_set_row_and_never_runnable() -> None:
     assert payload["runnable"] is False
     assert payload["selectable"] is False
     assert "test-set row" in payload["note"]
-    assert "Remove from validation" in payload["note"]
+    assert "Remove from test set" in payload["note"]
     assert payload["current_label"] == "Frozen value"
     assert payload["op"] == "update"
 
@@ -205,7 +205,7 @@ def test_a_regular_row_of_the_same_shape_keeps_its_normal_payload() -> None:
 def test_the_run_confirmation_warns_about_the_holdout() -> None:
     message = holdout_warning_message(2)
     assert "2 entities" in message
-    assert "validation set" in message
+    assert "test set" in message
     assert "fair estimate" in message
     assert "1 entity " in holdout_warning_message(1)
 
@@ -548,7 +548,7 @@ def test_promotion_also_reruns_the_entity_s_regular_rows(tmp_path: Path) -> None
 
     The entity's REGULAR row of the measured property (recorded by the
     production pass) kept the operation's derived badge at "validate", so the
-    operator saw no change after pressing "Remove from validation" until a
+    operator saw no change after pressing "Remove from test set" until a
     browser reload re-read a table that still said the same thing. The regular
     rows are promoted too, taking the freeze-time label as their current value.
     """

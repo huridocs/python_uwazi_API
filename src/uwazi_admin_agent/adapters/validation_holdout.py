@@ -46,7 +46,7 @@ class ValidationHoldoutError(PermissionError):
 
     def __init__(self, shared_id: str) -> None:
         super().__init__(
-            f"entity {shared_id!r} belongs to this run's validation set and is held out of script generation; "
+            f"entity {shared_id!r} belongs to this run's test set and is held out of script generation; "
             "it is only readable by the validation pass"
         )
         self.shared_id = shared_id

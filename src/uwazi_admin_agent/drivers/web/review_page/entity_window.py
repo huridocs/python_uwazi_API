@@ -1102,7 +1102,7 @@ def _entity_suggestions(
                     )
                 if suggestion.is_validation:
                     _entity_value_label(
-                        "Scored against the frozen value; never applied. Use “Remove from validation” above to "
+                        "Scored against the frozen value; never applied. Use “Remove from test set” above to "
                         "make this entity runnable.",
                         "text-caption text-grey-7",
                     )
@@ -1189,7 +1189,7 @@ def _entity_validation_button(state: dict[str, Any], suggestions: list[Suggestio
         return
     if in_set:
         ui.button(
-            "Remove from validation",
+            "Remove from test set",
             icon="science",
             on_click=lambda: _remove_validation_clicked(state, shared_id),
         ).props("unelevated color=purple size=md").tooltip(
@@ -1197,7 +1197,7 @@ def _entity_validation_button(state: dict[str, Any], suggestions: list[Suggestio
         )
     else:
         ui.button(
-            "Add to validation",
+            "Add to test set",
             icon="science",
             on_click=lambda: _add_validation_clicked(state, shared_id),
         ).props("unelevated color=grey-8 size=md").tooltip(
@@ -1220,11 +1220,11 @@ def _remove_validation_clicked(state: dict[str, Any], shared_id: str) -> None:
         promote_validation_row(state["instance_url"], state["run_id"], shared_id)
     except Exception as exc:  # noqa: BLE001
         logger.exception("remove from validation failed")
-        ui.notify(f"Could not remove {shared_id} from validation: {exc}", type="negative", multi_line=True)
+        ui.notify(f"Could not remove {shared_id} from the test set: {exc}", type="negative", multi_line=True)
         return
     credentials = credentials_for_instance(state["instance_url"])
     background_tasks.create(
-        _rescore_after_set_change(state, client, credentials, f"{shared_id} left the validation set"),
+        _rescore_after_set_change(state, client, credentials, f"{shared_id} left the test set"),
         name=f"rescore {state['run_id']}",
     )
 
@@ -1293,7 +1293,7 @@ def _add_validation_clicked(state: dict[str, Any], shared_id: str) -> None:
         )
 
     _simple_confirm(
-        "Add this entity to the validation set?",
+        "Add this entity to the test set?",
         f"{shared_id} was read by the AI while it authored this script. Adding it now turns the score "
         "into a regression score, not a fair estimate on unseen data.",
         _confirm,
@@ -1315,17 +1315,17 @@ async def _add_validation(state: dict[str, Any], client: Any, credentials: Sessi
     except Exception as exc:  # noqa: BLE001
         logger.exception("add to validation failed")
         with client:
-            ui.notify(f"Could not add {shared_id} to validation: {exc}", type="negative", multi_line=True)
+            ui.notify(f"Could not add {shared_id} to the test set: {exc}", type="negative", multi_line=True)
         return
     if updated is None:
         with client:
-            ui.notify("This run has no validation set to add the entity to.", type="warning")
+            ui.notify("This run has no test set to add the entity to.", type="warning")
         return
     with client:
         _refresh_entity_window(state)
         _refresh_all(state)
         ui.notify(
-            f"{shared_id} added — its rows now read 'validate'. Recomputing the performance score.",
+            f"{shared_id} added — its rows now count toward the test set. Recomputing the performance score.",
             type="positive",
             multi_line=True,
         )

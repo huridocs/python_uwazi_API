@@ -1979,7 +1979,7 @@ def holdout_warning_message(count: int) -> str:
     """
     entities = "entity" if count == 1 else "entities"
     return (
-        f"WARNING: {count} {entities} in this selection belong to the validation set. "
+        f"WARNING: {count} {entities} in this selection belong to the test set. "
         "Writing them changes your test data, and the performance score stops being a fair estimate."
     )
 
