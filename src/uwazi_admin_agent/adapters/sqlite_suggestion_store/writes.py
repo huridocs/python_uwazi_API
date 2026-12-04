@@ -30,7 +30,7 @@ from uwazi_admin_agent.domain.suggestion import (
 from .sql import _dt_to_text, _json_or_none, _value_from_json, build_where
 
 
-def _reconciled_values(old: Any, suggestion: Suggestion, now_text: str) -> tuple[tuple[Any, ...], dict[str, bool]]:
+def _reconciled_values(old: Any, suggestion: Suggestion, now_text: str | None) -> tuple[tuple[Any, ...], dict[str, bool]]:
     """The UPDATE bindings for one stored row that survives a refresh (pure-ish).
 
     Shared by the identity match and by the matched/update swap, so both apply

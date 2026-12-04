@@ -699,8 +699,11 @@ def filter_from_controls(
     filtered set, so the order holds across pages.
     """
     statuses = _selection(status)
-    match_verdicts: list[str] = []
-    display_statuses: list[str] = []
+    # Typed loosely on purpose: the values are validated by the pydantic
+    # Literal on SuggestionFilter (an unknown status from a stale client is
+    # rejected there), and the mapping below only splits the control's words.
+    match_verdicts: list[Any] = []
+    display_statuses: list[Any] = []
     if statuses:
         # The Status control carries the words the table BADGES: lifecycle
         # statuses (pending/applied/reverted/discarded), the outcome badges
@@ -731,7 +734,9 @@ def filter_from_controls(
         shared_ids=shared_ids,
         limit=limit,
         offset=offset,
-        sort_by=sort_by,  # type: ignore[arg-type] — validated by the pydantic Literal
+        # ``sort_by`` is a free string from the control; the pydantic Literal
+        # validates it (and an unknown value falls back to the recorded order).
+        sort_by=sort_by,  # type: ignore[arg-type]
         sort_desc=sort_desc,
     )
 

@@ -1205,9 +1205,7 @@ def test_op_status_counts_reports_the_badge_words(store: SqliteSuggestionStore) 
 
 
 def _dated(shared_id: str, *, created: int | None, modified: int | None):
-    return _suggestion(shared_id=shared_id).model_copy(
-        update={"entity_created_ms": created, "entity_modified_ms": modified}
-    )
+    return _suggestion(shared_id=shared_id).model_copy(update={"entity_created_ms": created, "entity_modified_ms": modified})
 
 
 def test_created_date_range_filters_rows_server_side(store: SqliteSuggestionStore) -> None:

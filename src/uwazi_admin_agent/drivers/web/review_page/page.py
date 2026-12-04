@@ -97,6 +97,8 @@ body { background:var(--uw-parchment); font-family:var(--uw-font-sans); color:va
                       pointer-events:none; }
 .filter-caption { font-size:10px; line-height:1.2; font-weight:700; letter-spacing:.06em;
                   text-transform:uppercase; color:var(--uw-ink-tertiary); }
+.filter-box .q-btn.filter-select { min-height:26px; padding:0; color:var(--uw-ink); text-transform:none; }
+.filter-box .q-btn.filter-select .q-btn__content { justify-content:flex-start; font-size:13px; font-weight:400; }
 .filter-select .q-field__control { min-height:26px; height:auto; padding:0; }
 .filter-select .q-field__native, .filter-select .q-field__input { padding:0; min-height:24px;
                                                                   color:var(--uw-ink); font-size:13px;
@@ -645,16 +647,20 @@ def _date_filter(state: dict[str, Any], key: str, caption: str) -> None:
     current = state.get(key) or None
     with ui.element("div").classes("filter-box").style("width:230px"):
         ui.label(caption).classes("filter-caption")
-        button = (
+        with (
             ui.button(date_range_label(current), icon="date_range")
-            .props("borderless dense no-caps")
-            .classes("filter-select w-full")
-        )
-        with ui.menu().classes("q-pa-sm"):
-            picker = ui.date(value=current, on_change=lambda e, k=key: _set_date_filter(state, k, e.value)).props(
-                "range minimal"
-            )
-            ui.button("Clear", icon="clear", on_click=lambda k=key: _clear_date_filter(state, k)).props("flat dense no-caps")
+            .props("flat dense no-caps text-color=grey-9")
+            .classes("filter-select w-full") as button
+        ):
+            # The menu must live INSIDE the button: Quasar anchors it to its
+            # parent, so a sibling menu would never open.
+            with ui.menu().classes("q-pa-sm"):
+                picker = ui.date(value=current, on_change=lambda e, k=key: _set_date_filter(state, k, e.value)).props(
+                    "range minimal"
+                )
+                ui.button("Clear", icon="clear", on_click=lambda k=key: _clear_date_filter(state, k)).props(
+                    "flat dense no-caps v-close-popup"
+                )
         state[f"_{key}_button"] = button
         state[f"_{key}_picker"] = picker
 
@@ -663,6 +669,10 @@ def _set_date_filter(state: dict[str, Any], key: str, value: Any) -> None:
     """Store one picked day/range and refresh the filtered table."""
     if state.get("_suppress_filter_events"):
         return
+    if isinstance(value, str) and value.strip():
+        # A single day can arrive as the bare date string rather than a
+        # {from, to} object; it means that whole day.
+        value = {"from": value.strip(), "to": value.strip()}
     state[key] = value if isinstance(value, dict) and (value.get("from") or value.get("to")) else None
     button = state.get(f"_{key}_button")
     if button is not None and not button.is_deleted:

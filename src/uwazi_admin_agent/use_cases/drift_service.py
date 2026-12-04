@@ -120,6 +120,9 @@ def baseline_failure_verdict(scan_failed: list[str]) -> tuple[DriftStatus, str] 
     return DriftStatus.UNKNOWN, f"baseline incomplete ({labels})"
 
 
+WINDOW_LIMITED_PREFIX: str = "limited check:"
+
+
 def window_limited_detail(live_count: int | None) -> str:
     """The banner/tooltip note for a baseline covering only the search window (pure).
 
@@ -131,7 +134,7 @@ def window_limited_detail(live_count: int | None) -> str:
     """
     total = f"the template has {live_count:,} entities" if live_count is not None else "the template is larger"
     return (
-        f"limited check: compared the {SEARCH_RESULT_WINDOW:,} most recently edited entities of this template "
+        f"{WINDOW_LIMITED_PREFIX} compared the {SEARCH_RESULT_WINDOW:,} most recently edited entities of this template "
         f"({total}); Uwazi's search window cannot return older entities"
     )
 
@@ -358,7 +361,11 @@ def sync_drift_baseline(
                             captured_at=now,
                         )
                     )
-            live_count = drift_probe.count_by_template(template_id)
+            try:
+                live_count = drift_probe.count_by_template(template_id)
+            except Exception as exc:  # noqa: BLE001 — the scanned rows are still a usable baseline
+                logger.warning("drift baseline count failed for {}: {}", run_id, exc)
+                live_count = None
         else:
             # No template in the rows: capture only the run's own (sharedId,
             # language) rows with no editDate — a probe can then never flag
@@ -495,14 +502,26 @@ def check_drift(
             count_failed = True
 
         baseline_map = baseline_rows_from_store(store, run_id)
+        if not baseline_map and template_id is not None:
+            # No baseline at all (a task created before the window-limited
+            # capture existed): capture one now instead of reporting "Check
+            # failed" forever. The capture is the same one generation/apply
+            # runs, and the probe below then measures against it.
+            logger.info("drift check: capturing the missing baseline for run={}", run_id)
+            sync_drift_baseline(store, drift_probe, template_id_resolver, run_id)
+            baseline_map = baseline_rows_from_store(store, run_id)
         # A baseline that covers fewer entities than the template holds could
         # only scan Uwazi's 10,000-hit search window: the check is still real
         # (manual edits become recent and land in the sorted prefix), but the
         # verdict must say it is a LIMITED comparison instead of failing.
-        window_limited = baseline_is_window_limited(len(baseline_map), live_count)
+        # The previous state can already say the baseline is window-limited (the
+        # capture note): keep that honesty even if this check's count call
+        # failed and cannot recompute the comparison size.
+        baseline_count = store.drift_state(run_id)
+        prior_limited = baseline_count is not None and (baseline_count.detail or "").startswith(WINDOW_LIMITED_PREFIX)
+        window_limited = baseline_is_window_limited(len(baseline_map), live_count) or prior_limited
         limited_detail = window_limited_detail(live_count) if window_limited else None
         entries = build_probe_result(probed, baseline_map, run_written)
-        baseline_count = store.drift_state(run_id)
         baseline_count_value = baseline_count.live_count if baseline_count is not None else None
         count_drift = live_count is not None and baseline_count_value is not None and live_count != baseline_count_value
         try:
@@ -665,6 +684,7 @@ __all__ = [
     "BASELINE_UNUSABLE_DETAIL",
     "DRIFT_PROBE_LIMIT",
     "TemplateIdResolver",
+    "WINDOW_LIMITED_PREFIX",
     "baseline_failure_verdict",
     "baseline_is_window_limited",
     "baseline_max",

@@ -594,6 +594,8 @@ body { overflow-x: hidden; }
   text-transform: uppercase;
   color: var(--uw-ink-tertiary);
 }
+.filter-box .q-btn.filter-select { min-height:26px; padding:0; color:var(--uw-ink); text-transform:none; }
+.filter-box .q-btn.filter-select .q-btn__content { justify-content:flex-start; font-size:13px; font-weight:400; }
 .filter-select .q-field__control { min-height: 26px; height: auto; padding: 0; }
 .filter-select .q-field__native,
 .filter-select .q-field__input {

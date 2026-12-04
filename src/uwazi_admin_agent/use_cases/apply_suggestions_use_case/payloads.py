@@ -854,19 +854,19 @@ def post_apply_current_values(
     offline.
     """
     by_shared_id: dict[str, list[dict]] = {}
-    for payload in updates:
-        by_shared_id.setdefault(str(payload.get("shared_id") or ""), []).append(payload)
+    for candidate in updates:
+        by_shared_id.setdefault(str(candidate.get("shared_id") or ""), []).append(candidate)
     types = property_types or {}
     out: list[tuple[int, Any, bool | None]] = []
     for row in written:
         if row.id is None or row.property_name is None or row.op not in _UPDATE_OPS:
             continue
         candidates = by_shared_id.get(row.shared_id, [])
-        payload = _payload_carrying(row, candidates)
-        if payload is None:
+        matched_payload = _payload_carrying(row, candidates)
+        if matched_payload is None:
             continue
         if row.property_name == TITLE_PROPERTY:
-            value: Any = payload.get("title")
+            value: Any = matched_payload.get("title")
             if value is None:
                 value = effective_value(row)
         else:
@@ -876,7 +876,7 @@ def post_apply_current_values(
             elif prop_type == _RELATIONSHIP_PROPERTY_TYPE:
                 value = relationship_targets(row)
             else:
-                value = (payload.get("metadata") or {}).get(row.property_name)
+                value = (matched_payload.get("metadata") or {}).get(row.property_name)
                 if value is None:
                     continue
         out.append((row.id, value, True))

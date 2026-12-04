@@ -566,7 +566,11 @@ def _change_table(state: dict[str, Any]) -> None:
                   <div v-if="c.context_html" class="subs-context" v-html="c.context_html"></div>
                   <div v-else class="subs-context">{{ c.context }}</div>
                 </div>
-                <div v-if="c.note && !c.selectable && !c.is_display_only" class="sub-item-note">{{ c.note }}</div>
+                <!-- A test-set row is display-only but still needs its guidance:
+                     it never reads "not independently applicable", it explains
+                     the score and how to promote the entity. -->
+                <div v-if="c.note && !c.selectable && (!c.is_display_only || c.is_validation)"
+                     class="sub-item-note">{{ c.note }}</div>
               </div>
             </div>
           </q-td>

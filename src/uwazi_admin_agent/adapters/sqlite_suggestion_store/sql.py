@@ -371,9 +371,9 @@ def build_where(f: SuggestionFilter, run_id: str) -> tuple[str, list[Any]]:
         if not f.matches:
             clause.append("1 = 0")
         else:
-            terms: list[str] = []
+            verdict_terms: list[str] = []
             if "exact" in f.matches:
-                terms.append("(is_validation = 1 AND match_state = 1)")
+                verdict_terms.append("(is_validation = 1 AND match_state = 1)")
             differing = [value for value in f.matches if value != "exact"]
             if differing:
                 predicates: list[str] = []
@@ -381,8 +381,8 @@ def build_where(f: SuggestionFilter, run_id: str) -> tuple[str, list[Any]]:
                     predicates.append("match_state = 0")
                 if "new" in differing:
                     predicates.append("match_state IS NULL")
-                terms.append(f"(is_validation = 1 AND ({' OR '.join(predicates)}))")
-            clause.append(f"({' OR '.join(terms)})")
+                verdict_terms.append(f"(is_validation = 1 AND ({' OR '.join(predicates)}))")
+            clause.append(f"({' OR '.join(verdict_terms)})")
     if f.text:
         clause.append("(entity_title LIKE ? OR shared_id LIKE ?)")
         like = f"%{f.text}%"

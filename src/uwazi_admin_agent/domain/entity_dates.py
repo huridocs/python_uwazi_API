@@ -114,7 +114,7 @@ def date_range_ms(value: Mapping[str, Any] | Iterable[Any] | str | None) -> tupl
         if start_day is None and end_day is None:
             return None, None
         if start_day is None:
-            return None, _day_bounds(end_day)[1] if end_day else None  # type: ignore[arg-type]
+            return None, _day_bounds(end_day)[1] if end_day else None
         if end_day is None:
             return _day_bounds(start_day)[0], None
         low, high = sorted((start_day, end_day))

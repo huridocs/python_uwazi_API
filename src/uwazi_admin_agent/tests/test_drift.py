@@ -512,3 +512,33 @@ def test_a_window_limited_check_reads_valid_with_a_limited_note(tmp_path) -> Non
 
     assert state.status is DriftStatus.VALID
     assert state.detail is not None and state.detail.startswith("limited check:")
+
+
+def test_a_missing_baseline_is_captured_by_the_check_itself(tmp_path) -> None:
+    """An older task (no baseline yet) must heal instead of failing forever.
+
+    Existing runs created before the window-limited capture existed had no
+    baseline rows, so every check said "no baseline was captured" and the
+    operator had no way to fix it from the page (Sync re-captures, but the
+    task's status line kept reading failure until they found that button).
+    """
+    from uwazi_admin_agent.domain.drift import DriftStatus
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+    assert store.drift_baseline("run-1") == []
+
+    state = drift_service.check_drift(
+        store,
+        _WindowProbe(),
+        _ManifestStore(),
+        None,
+        None,
+        lambda _name: "tpl-1",
+        "run-1",
+        by="manual",
+    )
+
+    assert store.drift_baseline("run-1"), "the check must capture the missing baseline"
+    assert state.status is DriftStatus.VALID
+    assert state.detail is not None and state.detail.startswith("limited check:")
