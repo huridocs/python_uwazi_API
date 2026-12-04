@@ -1148,3 +1148,54 @@ def test_summary_counts_follows_the_filter(store: SqliteSuggestionStore) -> None
     assert store.summary_counts("run1", skipped_only) == (0, 1)
     updates_only = SuggestionFilter(op=["update"], limit=1000)
     assert store.summary_counts("run1", updates_only) == (1, 1)
+
+
+# --- display status (issues #27/#28) -----------------------------------------
+
+
+def test_display_status_filter_uses_the_badge_not_the_stored_status(store: SqliteSuggestionStore) -> None:
+    """A skipped row is STORED pending but BADGES "excluded".
+
+    Filtering "pending" returned it, so the Status filter claimed there was
+    runnable work while every visible badge said the row was excluded.
+    """
+    store.add_suggestions(
+        [
+            _suggestion(shared_id="s1", op="update", proposed="v"),
+            _suggestion(shared_id="s2", op="skipped", property_name=None, proposed=None, match=None),
+        ]
+    )
+    pending, pending_total = store.query("run1", SuggestionFilter(display_status=["pending"], limit=100))
+    assert [row.shared_id for row in pending] == ["s1"]
+    assert pending_total == 1
+
+    excluded, excluded_total = store.query("run1", SuggestionFilter(display_status=["excluded"], limit=100))
+    assert [row.shared_id for row in excluded] == ["s2"]
+    assert excluded_total == 1
+
+
+def test_display_status_filter_selects_matched_rows_and_never_validation(store: SqliteSuggestionStore) -> None:
+    matched = _suggestion(shared_id="s3", op="matched", proposed="v")
+    holdout = _suggestion(shared_id="s4", op="update", proposed="v").model_copy(update={"is_validation": True})
+    store.add_suggestions([matched, holdout])
+
+    rows, total = store.query("run1", SuggestionFilter(display_status=["matched"], limit=100))
+    assert total == 1
+    assert rows[0].shared_id == "s3"
+
+    # The holdout row is display-status "validate", never a lifecycle status.
+    rows, total = store.query("run1", SuggestionFilter(display_status=["pending"], limit=100))
+    assert total == 0
+
+
+def test_op_status_counts_reports_the_badge_words(store: SqliteSuggestionStore) -> None:
+    store.add_suggestions(
+        [
+            _suggestion(shared_id="s1", op="update", proposed="v"),
+            _suggestion(shared_id="s2", op="skipped", property_name=None, proposed=None, match=None),
+            _suggestion(shared_id="s3", op="matched", proposed="v"),
+        ]
+    )
+    counts = store.op_status_counts("run1")
+    assert counts["status"] == {"pending": 1, "excluded": 1, "matched": 1}
+    assert "skipped" not in counts["status"]

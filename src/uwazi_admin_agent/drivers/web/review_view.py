@@ -684,7 +684,10 @@ def filter_from_controls(
     both here keeps the page's handlers trivial. ``status``/``op`` accept one
     value or a list (the Operation and Status controls are multi-selects). The
     operation ``"validate"`` is the display name of the run's holdout rows, so
-    the store receives it as an op and resolves it to ``is_validation``.
+    the store receives it as an op and resolves it to ``is_validation``. The
+    Status control's values are the words the table's Status badge SHOWS
+    (``excluded``/``matched`` included), so the filter and the column never
+    disagree.
     ``language`` narrows the SUGGESTIONS to one written language (the
     language-independent rows are their own group and are not matched).
     ``shared_ids`` is the table's checkbox selection passed through verbatim
@@ -694,16 +697,23 @@ def filter_from_controls(
     """
     statuses = _selection(status)
     match_verdicts: list[str] = []
+    display_statuses: list[str] = []
     if statuses:
-        # The Status control carries both lifecycle statuses and the holdout
-        # verdicts ("match"/"mismatch"); the store takes the latter as its own
-        # validation-scoped filter, so it can never leak into regular rows.
+        # The Status control carries the words the table BADGES: lifecycle
+        # statuses (pending/applied/reverted/discarded), the outcome badges
+        # ("excluded" for a skipped row, "matched" for a no-op match) and the
+        # test set's verdicts ("match"/"mismatch"). The verdicts are the store's
+        # validation-scoped filter; everything else is the DISPLAY status, so
+        # picking "pending" never returns an excluded row whose badge says
+        # otherwise.
         for value in statuses:
-            match_verdicts.extend(VALIDATION_MATCH_FILTERS.get(value, ()))
-        statuses = [value for value in statuses if value not in VALIDATION_MATCH_FILTERS]
+            if value in VALIDATION_MATCH_FILTERS:
+                match_verdicts.extend(VALIDATION_MATCH_FILTERS[value])
+            else:
+                display_statuses.append(value)
     ops = _selection(op)
     return SuggestionFilter(
-        status=[SuggestionStatus(s) for s in statuses] if statuses else None,
+        display_status=list(dict.fromkeys(display_statuses)) or None,
         matches=list(dict.fromkeys(match_verdicts)) or None,
         op=ops,
         property_name=property_name or None,

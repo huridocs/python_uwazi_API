@@ -105,6 +105,11 @@ _RUNNABLE_STATUSES: frozenset[str] = frozenset(
 
 
 _STATUS_LABELS: dict[str, str] = {status: status for status in STATUS_COLORS}
+# The Status filter lists the words the table's Status badge can show. A
+# skipped row is stored PENDING but badges "excluded" (and a no-op match
+# "matched"), so offering only "pending" there told the operator there was
+# runnable work while every visible badge said otherwise.
+_STATUS_LABELS.update({"excluded": "excluded", "matched": "matched"})
 # The Status filter also names the validation rows' comparison verdicts: their
 # lifecycle status is not the operator's question, the frozen-label match is.
 _STATUS_LABELS.update({"match": "match", "mismatch": "mismatch"})

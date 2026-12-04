@@ -19,6 +19,7 @@ from uwazi_admin_agent.domain.suggestion import (
 )
 
 from .sql import (
+    DISPLAY_STATUS_EXPR,
     OP_VALUE_EXPR,
     OPERATION_STATUS_RANK_CASE,
     RUNNABLE_STATUSES,
@@ -324,8 +325,12 @@ class ReadsMixin:
         plus one per single-value dropdown; no per-page Python loop.
         """
         base = f if f is not None else SuggestionFilter(limit=100000)
-        status_counts = self._count_by(run_id, base.without("status", "matches"), "status")
-        status_counts.update(self._count_validation_matches(run_id, base.without("status", "matches")))
+        status_counts = self._count_by(
+            run_id,
+            base.without("status", "display_status", "matches"),
+            DISPLAY_STATUS_EXPR,
+        )
+        status_counts.update(self._count_validation_matches(run_id, base.without("status", "display_status", "matches")))
         return {
             "op": self._count_by(run_id, base.without("op"), OP_VALUE_EXPR),
             "status": status_counts,

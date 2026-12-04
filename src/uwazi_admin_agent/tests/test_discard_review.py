@@ -78,12 +78,12 @@ def _entity_row(*, proposal_count: int = 2, discarded: int = 0, applied: int = 0
 def test_the_status_filter_translates_the_discarded_state() -> None:
     """There is no separate 'Discarded' filter: the Status one carries it."""
     f = filter_from_controls(status="discarded")
-    assert f.status == [SuggestionStatus.DISCARDED]
+    assert f.display_status == ["discarded"]
 
 
 def test_filter_from_controls_keeps_the_other_filters_intact() -> None:
     f = filter_from_controls(status="pending", op="update")
-    assert f.status == [SuggestionStatus.PENDING]
+    assert f.display_status == ["pending"]
     assert f.op == ["update"]
 
 

@@ -480,6 +480,17 @@ class SuggestionFilter(BaseModel):
             "Only rows of these ops (the review table's multi-select Op filter). An explicit empty list matches NOTHING."
         ),
     )
+    display_status: (
+        list[Literal["pending", "applied", "reverted", "discarded", "excluded", "matched", "info", "validate"]] | None
+    ) = Field(
+        default=None,
+        description=(
+            "Only rows whose DISPLAYED status (the table's Status badge) is one of these. "
+            "The lifecycle ``status`` column stores a skipped row as pending, but the table "
+            "shows 'excluded'; this filter selects by the word the operator sees. An explicit "
+            "empty list matches NOTHING. None = no constraint."
+        ),
+    )
     property_name: str | None = Field(default=None, description="Only rows for this property (or '_title').")
     match: Literal["exact", "mismatch", "new"] | None = Field(
         default=None,

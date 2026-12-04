@@ -134,6 +134,7 @@ def test_suggestion_to_row_dashes_a_whole_entity_op_and_marks_it_ineditable() ->
 def test_filter_from_controls_maps_empty_strings_to_no_constraint() -> None:
     f = filter_from_controls()
     assert f.status is None
+    assert f.display_status is None
     assert f.op is None
     assert f.property_name is None
     assert f.match is None
@@ -142,7 +143,10 @@ def test_filter_from_controls_maps_empty_strings_to_no_constraint() -> None:
 
 def test_filter_from_controls_maps_values_through() -> None:
     f = filter_from_controls(status="pending", op="update", property_name="excerpt", text=" foo ")
-    assert f.status == [SuggestionStatus.PENDING]
+    # The Status control filters by the table's DISPLAY status, not the stored
+    # lifecycle status (an excluded row is stored pending but badges excluded).
+    assert f.display_status == ["pending"]
+    assert f.status is None
     assert f.op == ["update"]
     assert f.property_name == "excerpt"
     assert f.match is None
@@ -151,12 +155,20 @@ def test_filter_from_controls_maps_values_through() -> None:
 
 def test_filter_from_controls_passes_multi_select_lists_through() -> None:
     f = filter_from_controls(status=["pending", "discarded"], op=["update", "delete"])
-    assert f.status == [SuggestionStatus.PENDING, SuggestionStatus.DISCARDED]
+    assert f.display_status == ["pending", "discarded"]
+    assert f.status is None
     assert f.op == ["update", "delete"]
+
+
+def test_filter_from_controls_accepts_the_outcome_badges() -> None:
+    """The Status dropdown offers the words the table shows: excluded / matched."""
+    f = filter_from_controls(status=["excluded", "matched"])
+    assert f.display_status == ["excluded", "matched"]
 
 
 def test_filter_from_controls_maps_empty_lists_to_no_constraint() -> None:
     f = filter_from_controls(status=[], op=[])
+    assert f.display_status is None
     assert f.status is None
     assert f.op is None
 

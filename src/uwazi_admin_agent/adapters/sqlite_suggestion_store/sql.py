@@ -113,6 +113,23 @@ RUNNABLE_STATUSES: tuple[str, ...] = (
 # so picking "validate" selects exactly the rows the table labels that way.
 OP_VALUE_EXPR: str = "CASE WHEN is_validation = 1 THEN 'validate' ELSE op END"
 
+
+# The Status filter's value for a row: the word the review table's STATUS column
+# shows, not the stored lifecycle state. A skipped row is stored PENDING but the
+# table badges it "excluded" (and a matched row "matched"), so counting it under
+# "pending" told the operator there was pending work while every visible badge
+# said otherwise. Holdout rows are their own value here; their VERDICT
+# (match/mismatch) rides the ``matches`` filter instead, exactly as the badge
+# shows it.
+DISPLAY_STATUS_EXPR: str = """
+CASE
+    WHEN is_validation = 1 THEN 'validate'
+    WHEN op = 'skipped' THEN 'excluded'
+    WHEN op = 'matched' THEN 'matched'
+    WHEN op = 'info' THEN 'info'
+    ELSE status
+END"""
+
 _OPERATION_SORT_FIELDS: dict[str, str] = {
     "recorded": "first_id",
     "modified": "modified_sort",
@@ -325,6 +342,17 @@ def build_where(f: SuggestionFilter, run_id: str) -> tuple[str, list[Any]]:
             if wants_validate:
                 terms.append("is_validation = 1")
             clause.append(f"({' OR '.join(terms)})")
+    if f.display_status is not None:
+        # The Status filter selects the words the table SHOWS (DISPLAY_STATUS_EXPR),
+        # not the stored lifecycle status: an excluded row is stored pending but
+        # badges "excluded", and offering "pending" for it told the operator
+        # there was runnable work where there was none.
+        if not f.display_status:
+            clause.append("1 = 0")
+        else:
+            placeholders = ", ".join("?" for _ in f.display_status)
+            clause.append(f"({DISPLAY_STATUS_EXPR}) IN ({placeholders})")
+            params.extend(f.display_status)
     if f.property_name is not None:
         clause.append("property_name = ?")
         params.append(f.property_name)
