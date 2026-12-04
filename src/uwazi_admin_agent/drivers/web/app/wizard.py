@@ -52,6 +52,17 @@ from .state import _broadcast_notify, _busy_run_text, _notify_error, _session_en
 
 _PROMPT_SOURCE_GUIDED = "guided"
 
+# The test-set step's choices, in display order. "none" is the default: a test
+# set costs a sampling read + a scoring pass and is opt-in, so the wizard does
+# not steer the operator into keeping one. The automatic choice is offered
+# without a "recommended" label for the same reason.
+TEST_SET_MODE_CHOICES: dict[str, str] = {
+    "none": "No test set — just run the task",
+    "automatic": "Pick a sample automatically",
+    "custom": "Describe how to choose the sample (the AI writes the selector when the task is generated)",
+}
+DEFAULT_TEST_SET_MODE = "none"
+
 
 def _wizard_path(state: dict[str, Any]) -> list[tuple[str, str]]:
     """The steps the current answers will visit, in order (pure-ish).
@@ -610,12 +621,8 @@ def _render_test_set_step(state: dict[str, Any]) -> None:
         # radio rebuilt from a literal default silently reset the operator's
         # choice to "automatic" every time.
         state["_validation_mode"] = ui.radio(
-            {
-                "none": "No test set — just run the task",
-                "automatic": "Pick a sample automatically (recommended)",
-                "custom": "Describe how to choose the sample (the AI writes the selector when the task is generated)",
-            },
-            value=str(state.get("_validation_mode_value") or "automatic"),
+            TEST_SET_MODE_CHOICES,
+            value=str(state.get("_validation_mode_value") or DEFAULT_TEST_SET_MODE),
             on_change=lambda event: _validation_mode_changed(state, event.value),
         ).classes("wizard-options w-full")
         with ui.column().classes("w-full") as fields:
