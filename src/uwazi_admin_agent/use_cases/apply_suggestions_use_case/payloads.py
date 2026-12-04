@@ -827,3 +827,75 @@ def property_scope_ids(
         touched_elsewhere.add(target)
         touched_elsewhere.update(sources)
     return {payload["shared_id"] for payload in updates} - touched_elsewhere
+
+
+def post_apply_current_values(
+    written: list[Suggestion],
+    updates: list[dict],
+    property_types: dict[str, str] | None = None,
+) -> list[tuple[int, Any, bool | None]]:
+    """``(row id, new current value, match)`` for the property rows a Run wrote.
+
+    ``current_value`` is the row's BEFORE state at planning time. Once the write
+    lands, Uwazi holds the written value, so the review table's "Current" column
+    must show THAT value — keeping the pre-run value (often ``None``) made an
+    applied row read "current —, suggestion 2025", which is the inconsistency
+    the operator reported.
+
+    The value comes from the payload the Run actually sent, not from the row's
+    proposal (a select/multiselect writes only the accepted labels, a date is
+    coerced). Select/multiselect values are returned as their display LABELS:
+    the payload carries thesaurus ids only, and a bare uuid in the Current cell
+    would be unreadable. A title row reads the payload's title. Rows without a
+    property (whole-entity ops) and creates are skipped — a created entity has
+    no previous row to compare against, and its revert deletes it.
+
+    Pure: no I/O, deterministic, so the post-run current-value rule is testable
+    offline.
+    """
+    by_shared_id: dict[str, list[dict]] = {}
+    for payload in updates:
+        by_shared_id.setdefault(str(payload.get("shared_id") or ""), []).append(payload)
+    types = property_types or {}
+    out: list[tuple[int, Any, bool | None]] = []
+    for row in written:
+        if row.id is None or row.property_name is None or row.op not in _UPDATE_OPS:
+            continue
+        candidates = by_shared_id.get(row.shared_id, [])
+        payload = _payload_carrying(row, candidates)
+        if payload is None:
+            continue
+        if row.property_name == TITLE_PROPERTY:
+            value: Any = payload.get("title")
+            if value is None:
+                value = effective_value(row)
+        else:
+            prop_type = types.get(row.property_name, "")
+            if prop_type in SELECT_TYPES:
+                value = select_labels(row)
+            elif prop_type == _RELATIONSHIP_PROPERTY_TYPE:
+                value = relationship_targets(row)
+            else:
+                value = (payload.get("metadata") or {}).get(row.property_name)
+                if value is None:
+                    continue
+        out.append((row.id, value, True))
+    return out
+
+
+def _payload_carrying(row: Suggestion, candidates: list[dict]) -> dict | None:
+    """The payload the row was written through (its own language wins). Pure."""
+
+    def carries(payload: dict) -> bool:
+        if row.property_name == TITLE_PROPERTY:
+            return "title" in payload
+        return row.property_name in (payload.get("metadata") or {})
+
+    matching = [payload for payload in candidates if carries(payload)]
+    if not matching:
+        return None
+    if row.language is not None:
+        same_language = [payload for payload in matching if payload.get("language") == row.language]
+        if same_language:
+            return same_language[0]
+    return matching[0]

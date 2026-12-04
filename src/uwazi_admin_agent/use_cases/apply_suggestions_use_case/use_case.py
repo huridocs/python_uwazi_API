@@ -52,6 +52,7 @@ from .payloads import (
     merge_moves,
     partition_for_apply,
     payload_units,
+    post_apply_current_values,
     property_scope_ids,
     pushable_rows,
     track_progress,
@@ -238,14 +239,22 @@ class ApplySuggestionsUseCase:
             run_id,
             {placeholder: real for placeholder, real in self._last_created_ids.items() if placeholder not in refused},
         )
-        # ``current_value`` is NOT refreshed here on purpose. It is the row's
-        # BEFORE state — the value the run is about to overwrite — and it is what
-        # the review table's "Value" column and the entity window show, and what
-        # the Revert puts back. Overwriting it with the value just written made
-        # both surfaces display the post-run value ("before == proposed", match
-        # "exact"), so the operator could no longer see what a revert restores.
-        # A sync ("Sync with Uwazi") is the only thing that re-reads
-        # live values, and the preflight still guards a Run against a stale row.
+        # ``current_value`` is the row's BEFORE state at planning time; after a
+        # successful write Uwazi holds the written value, so the review table's
+        # "Current" column must show THAT value. Leaving the pre-run value (often
+        # empty) made an applied row read "Current —, Suggestion 2025" — the
+        # inconsistency the operator reported. The new value comes from the
+        # payload the Run actually sent (the accepted select labels, the coerced
+        # date), never from a fresh HTTP read: the write result is the truth.
+        # A revert restores the snapshot AND writes the restored value back with
+        # ``set_current_values``, so the column returns to the live state.
+        current_updates = post_apply_current_values(
+            [row for row in written if row.id is not None],
+            updates,
+            types,
+        )
+        if current_updates:
+            self._store.set_current_values(current_updates)
         logger.info(
             "run={} pushed {} update payload(s), {} create(s), {} whole-entity row(s), {} merge(s); {} write(s) refused",
             run_id,

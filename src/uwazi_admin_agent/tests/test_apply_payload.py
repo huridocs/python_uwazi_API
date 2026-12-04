@@ -25,6 +25,7 @@ from uwazi_admin_agent.use_cases.apply_suggestions_use_case import (
     metadata_value,
     partition_for_apply,
     payload_units,
+    post_apply_current_values,
     pushable_rows,
     select_labels,
     stamp_language,
@@ -971,3 +972,53 @@ def test_apply_units_total_still_counts_other_whole_entity_rows() -> None:
     # generated fallback title — exactly what _write advances), and the delete
     # row adds one. The create row is NOT counted again as a whole-entity row.
     assert total == sum(payload_units(create) for create in creates) + 1 == 3
+
+
+# --- post_apply_current_values (issue #26) -----------------------------------
+#
+# After a write lands, Uwazi holds the written value. The review row's CURRENT
+# column reads current_value, so it must be updated to what the Run wrote; the
+# old code kept the pre-run value and an applied row displayed "Current —,
+# Suggestion 2025".
+
+
+def test_post_apply_current_values_writes_the_payload_value() -> None:
+    row = _s(shared_id="s1", language="en", property_name="year", proposed="2025")
+    row = row.model_copy(update={"id": 7})
+    payload = {"shared_id": "s1", "language": "en", "metadata": {"year": [{"value": "2025", "language": "en"}]}}
+    assert post_apply_current_values([row], [payload]) == [(7, [{"value": "2025", "language": "en"}], True)]
+
+
+def test_post_apply_current_values_reads_the_rows_own_language() -> None:
+    row_en = _s(shared_id="s1", language="en", property_name="notes", proposed="hello").model_copy(update={"id": 1})
+    row_fr = _s(shared_id="s1", language="fr", property_name="notes", proposed="bonjour").model_copy(update={"id": 2})
+    payloads = [
+        {"shared_id": "s1", "language": "en", "metadata": {"notes": [{"value": "hello", "language": "en"}]}},
+        {"shared_id": "s1", "language": "fr", "metadata": {"notes": [{"value": "bonjour", "language": "fr"}]}},
+    ]
+    values = post_apply_current_values([row_en, row_fr], payloads)
+    assert values == [
+        (1, [{"value": "hello", "language": "en"}], True),
+        (2, [{"value": "bonjour", "language": "fr"}], True),
+    ]
+
+
+def test_post_apply_current_values_uses_labels_for_select_rows() -> None:
+    """The payload carries thesaurus uuids; the Current cell must stay readable."""
+    row = _s(shared_id="s1", language=None, property_name="document_type", proposed=["Treaty"]).model_copy(update={"id": 3})
+    payload = {"shared_id": "s1", "language": "en", "metadata": {"document_type": [{"value": "uuid-1"}]}}
+    assert post_apply_current_values([row], [payload], {"document_type": "select"}) == [(3, ["Treaty"], True)]
+
+
+def test_post_apply_current_values_skips_creates_and_whole_entity_rows() -> None:
+    create_row = _s(shared_id="dry-created-1", op="create", property_name="year", proposed="2025").model_copy(
+        update={"id": 4}
+    )
+    delete_row = _s(shared_id="s1", op="delete", property_name=None).model_copy(update={"id": 5})
+    assert post_apply_current_values([create_row, delete_row], []) == []
+
+
+def test_post_apply_current_values_uses_the_payload_title_for_a_title_row() -> None:
+    row = _s(shared_id="s1", language=None, property_name=TITLE_PROPERTY, proposed="New title").model_copy(update={"id": 6})
+    payload = {"shared_id": "s1", "language": "en", "title": "New title", "metadata": {}}
+    assert post_apply_current_values([row], [payload]) == [(6, "New title", True)]

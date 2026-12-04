@@ -50,13 +50,14 @@ def test_single_run_revert_restores_every_language_row(workspace: AdminE2EWorksp
     assert {row.status.value for row in ws.suggestions(run_id)} == {"reverted"}
 
 
-def test_a_run_keeps_the_value_the_revert_will_restore(workspace: AdminE2EWorkspace) -> None:
-    """The row's Value stays the PRE-run value after a Run, so Revert stays legible.
+def test_a_run_refreshes_current_value_and_revert_restores_it(workspace: AdminE2EWorkspace) -> None:
+    """The row's Current value follows Uwazi: written value after the Run, the
+    pre-run value again after Revert.
 
     The review table's "Value" column and the entity window both read
-    ``current_value``. Rewriting it with the value the Run just wrote made both
-    surfaces show "before == proposed", leaving the operator unable to see what a
-    Revert puts back (and flipping the Match verdict to ``exact``).
+    ``current_value``. Keeping the pre-run value after a successful Run showed
+    "Current —, Suggestion 2025" on an applied row (the operator's report): the
+    column claims to be what the entity holds NOW, and the Run changed it.
     """
     ws = workspace
     shared_id = ws.entity_ids[0]
@@ -76,11 +77,17 @@ def test_a_run_keeps_the_value_the_revert_will_restore(workspace: AdminE2EWorksp
     assert len(applied) == 1
     row = applied[0]
     assert row.status.value == "applied"
-    assert row.current_value == planned[0].current_value
     assert row.proposed_value == planned[0].proposed_value
-    assert row.current_value != row.proposed_value
-    assert row.match is False
-    assert original in str(row.current_value)
+    # The write landed: Uwazi holds the proposal, so Current reads it too.
+    assert ws.value("kept") in str(row.current_value)
+    assert row.match is True
+
+    ws.revert(run_id)
+    reverted = ws.suggestions(run_id)[0]
+    assert reverted.status.value == "reverted"
+    # The restore put the original value back, and the column follows it.
+    assert original in str(reverted.current_value)
+    assert reverted.match is False
 
 
 def test_execute_revert_execute_revert_is_stable(workspace: AdminE2EWorkspace) -> None:

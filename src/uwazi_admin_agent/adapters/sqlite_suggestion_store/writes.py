@@ -504,16 +504,19 @@ class WritesMixin:
         return int(cursor.rowcount)
 
     def set_current_values(self, updates: list[tuple[int, Any, bool | None]]) -> None:
-        """Refresh rows' before-state in place after a revert (bulk).
+        """Refresh rows' current value in place (bulk).
 
         ``updates`` carries ``(row id, live value, match)``. ``match=None`` is
         the "nothing to compare" case (a removed value / a new one), matching
         the prediction hydration rule.
 
-        A Run deliberately does NOT use this: ``current_value`` is the row's
-        BEFORE state, which the review table's "Value" column and the entity
-        window show and which the Revert restores. Overwriting it with the
-        written value would hide what an undo puts back.
+        Two callers use it, both describing what Uwazi holds NOW:
+
+        - the revert path, with the value its snapshot restored;
+        - the apply path, with the value the Run just wrote. Keeping the
+          pre-run value made an applied row read "Current —, Suggestion 2025",
+          because the before-state is what the write replaced. The column is
+          the entity's current value, and both writers put it back in step.
         """
         if not updates:
             return
