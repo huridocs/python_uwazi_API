@@ -10,6 +10,7 @@ from loguru import logger
 from nicegui import background_tasks, context, ui
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
+from uwazi_admin_agent.domain.context_highlight import highlight_context
 from uwazi_admin_agent.domain.prompt_revision import SuggestionCorrection
 from uwazi_admin_agent.domain.relationship_values import (
     RELATIONSHIP_TYPE,
@@ -789,6 +790,19 @@ def _entity_value_label(text: str, classes: str) -> None:
     ui.label(text).classes(classes).style("white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word")
 
 
+def _entity_context_label(label: str, text: str, values: list[Any], classes: str) -> None:
+    """The evidence passage with its value(s) highlighted (the window keeps it whole).
+
+    The pure highlighter escapes the text before inserting its own ``<mark>``
+    tags, so ``ui.html`` only ever renders our markup plus escaped user text.
+    """
+    ui.label(label).classes("text-caption text-grey-7")
+    highlighted = highlight_context(text, values, window_chars=None)
+    ui.html(highlighted).classes(f"uw-context {classes}").style(
+        "white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word"
+    )
+
+
 # The rows that show a value the operator can judge as WRONG: a property write,
 # a value that matched Uwazi's current one, or an explicit skip with evidence.
 # Whole-entity ops and file copies show no proposed property value, so there is
@@ -967,8 +981,10 @@ def _entity_suggestions(
                     _entity_value_label("Suggestion: — (nothing was proposed)", "text-body2 text-teal-9")
                     _entity_value_label(f"Why: {skip_reason_label(suggestion.skip_reason)}", "text-body2 text-grey-7")
                 if suggestion.context:
-                    _entity_value_label(
-                        f"Input text the script read: {suggestion.context}",
+                    _entity_context_label(
+                        "Input text the script read:",
+                        suggestion.context,
+                        [suggestion.proposed_value, suggestion.current_value],
                         "text-body2 text-grey-7",
                     )
                 if suggestion.proposed_value and not suggestion.is_validation:
@@ -1064,8 +1080,10 @@ def _entity_suggestions(
                         "text-body2",
                     )
                 if suggestion.context:
-                    _entity_value_label(
-                        f"Input text the suggestion was read from: {suggestion.context}",
+                    _entity_context_label(
+                        "Input text the suggestion was read from:",
+                        suggestion.context,
+                        [suggestion.proposed_value, suggestion.current_value],
                         "text-body2 text-grey-7",
                     )
                 if suggestion.is_validation:

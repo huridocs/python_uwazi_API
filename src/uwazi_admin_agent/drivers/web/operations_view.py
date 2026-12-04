@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
+from uwazi_admin_agent.domain.context_highlight import highlight_context
 from uwazi_admin_agent.domain.metadata_diff import render_property_value
 from uwazi_admin_agent.domain.relationship_values import (
     RELATIONSHIP_TYPE,
@@ -554,6 +555,10 @@ def suboperation_row(
         "label": sub_label(sub, labels),
         "caption": sub_caption(sub, labels),
         "context": _evidence_text(sub),
+        # The same evidence as safe HTML with the suggested/current value
+        # marked (and a long passage windowed around the first hit): the
+        # operator verifies a value by spotting it, not by scanning a page.
+        "context_html": highlight_context(_evidence_text(sub), [sub.proposed_value, sub.current_value]),
         "name": sub.property_name or "",
         "language": sub.language or "",
         "lang": sub.language,

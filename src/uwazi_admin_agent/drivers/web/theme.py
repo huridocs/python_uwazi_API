@@ -640,6 +640,9 @@ body { overflow-x: hidden; }
 .rec-values { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .rec-values .q-chip { height: auto; min-height: 20px; padding: 1px 8px; font-size: 11px; }
 .rec-extra { font-size: 12px; color: var(--uw-ink-secondary); }
+.subs-context mark.context-hit, .uw-context mark.context-hit {
+  background: #fde68a; color: #4a3b00; padding: 0 2px; border-radius: 2px;
+}
 .subs-context {
   font-size: 12px;
   line-height: 1.45;

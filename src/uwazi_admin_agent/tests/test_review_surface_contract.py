@@ -307,3 +307,19 @@ def test_a_test_set_match_row_keeps_the_plain_current_label() -> None:
     assert payload["current_label"] == "Frozen value"
     assert payload["status"] == "match"
     assert "matches" in payload["status_note"]
+
+
+def test_a_sub_operation_context_marks_the_value_the_operator_verifies() -> None:
+    """The context cell is safe HTML with the proposed value marked (issue #30)."""
+    sub = _sub(
+        id=11,
+        property_name="year",
+        proposed_value="2025",
+        current_value=None,
+        context="A/RES/80/190 adopted on 19 December 2025 by the General Assembly",
+    )
+    payload = view.suboperation_row(sub, checked=False, in_place=False)
+
+    assert payload["context"] == sub.context
+    assert '<mark class="context-hit">2025</mark>' in payload["context_html"]
+    assert payload["context_html"].count("<mark") == 1

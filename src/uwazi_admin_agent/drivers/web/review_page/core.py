@@ -563,7 +563,8 @@ def _change_table(state: dict[str, Any]) -> None:
                 </div>
                 <div v-if="c.context" class="sub-item-context">
                   <span class="sub-value-label">Context</span>
-                  <div class="subs-context">{{ c.context }}</div>
+                  <div v-if="c.context_html" class="subs-context" v-html="c.context_html"></div>
+                  <div v-else class="subs-context">{{ c.context }}</div>
                 </div>
                 <div v-if="c.note && !c.selectable && !c.is_display_only" class="sub-item-note">{{ c.note }}</div>
               </div>
