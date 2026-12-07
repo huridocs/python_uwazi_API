@@ -65,7 +65,7 @@ TemplateIdResolver = Callable[[str | None], str | None]
 # should have filled it could not scan the template (its rows exceed the search
 # window), so "no probe found drift" says nothing.
 BASELINE_UNUSABLE_DETAIL: str = (
-    "drift cannot be verified — no baseline is available for this template; "
+    "no baseline is available for this template; "
     "run “Sync with Uwazi” to capture one (a copy of the table is synced on every apply)"
 )
 
@@ -445,7 +445,7 @@ def check_drift(
             status=DriftStatus.UNKNOWN,
             checked_at=now,
             checked_by=by,
-            detail="drift probe not wired",
+            detail="not configured for this run",
         )
         store.set_drift_state(
             run_id,
@@ -473,7 +473,7 @@ def check_drift(
             status=DriftStatus.UNKNOWN,
             checked_at=now,
             checked_by=by,
-            detail="no template recorded — drift cannot be probed",
+            detail="no template recorded, so this run cannot be compared with Uwazi",
         )
         store.set_drift_state(
             run_id,
@@ -603,13 +603,13 @@ def check_drift(
                     checked_by=by,
                     baseline_max_edit_date=baseline_max_edit_date,
                     live_count=live_count if live_count is not None else baseline_count_value,
-                    detail="drift detected (detail scan failed)",
+                    detail="changes detected (the detailed comparison failed)",
                 )
                 return store.drift_state(run_id) or DriftStateRow(run_id=run_id, status=DriftStatus.DRIFTED, checked_at=now)
 
         if languages_failed or count_failed:
             status = DriftStatus.ERROR
-            detail: str | None = f"probe failed ({', '.join([*languages_failed] or ['count'])}) — retry"
+            detail: str | None = f"the comparison failed ({', '.join([*languages_failed] or ['count'])}) — retry"
         elif baseline_missing(len(baseline_map), live_count):
             # The probe saw nothing because it had nothing to compare: the
             # capture that should have filled the baseline hit the search
@@ -638,7 +638,7 @@ def check_drift(
             status=DriftStatus.ERROR,
             checked_at=now,
             checked_by=by,
-            detail=f"check crashed: {exc}",
+            detail=f"unexpected error: {exc}",
         )
         final = store.drift_state(run_id)
         return final or DriftStateRow(run_id=run_id, status=DriftStatus.ERROR, checked_at=now)
@@ -667,7 +667,7 @@ def drift_detail(report: DriftReport) -> str:
     if not report.languages_failed:
         return detail
     note = f"comparison incomplete ({', '.join(report.languages_failed)})"
-    return f"{detail}; {note}" if detail else f"drift detected — {note}"
+    return f"{detail}; {note}" if detail else note
 
 
 def refresh_baseline_after_run(

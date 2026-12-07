@@ -768,7 +768,7 @@ async def _check_drift_now(state: dict[str, Any], notify: bool = True, client: A
             state,
             None,
         )
-        _set_drift_error(state, "Drift check failed — not logged in to Uwazi")
+        _set_drift_error(state, "Could not check Uwazi for changes — not logged in")
         return
     _apply_drift_state(state, None, checking=True)
     try:
@@ -786,7 +786,7 @@ async def _check_drift_now(state: dict[str, Any], notify: bool = True, client: A
         )
     except Exception as exc:  # noqa: BLE001 — the banner reports; the page never crashes
         logger.exception("drift check failed")
-        _set_drift_error(state, f"Drift check failed — {exc}")
+        _set_drift_error(state, f"Could not check Uwazi for changes — {exc}")
         return
     if _operation_in_flight(state):
         # A write/sync began while the probe ran: its verdict describes a
@@ -799,9 +799,10 @@ async def _check_drift_now(state: dict[str, Any], notify: bool = True, client: A
         with client:
             if updated.status.value == "drifted":
                 # The toast matches the banner's red "Out of date" verdict.
-                ui.notify(updated.detail or "Drift detected in Uwazi", type="negative")
+                detail = updated.detail or "Uwazi has changes this table does not show yet"
+                ui.notify(f"Out of date — {detail}", type="negative")
             elif updated.status.value == "valid":
-                ui.notify("No drift detected — table is current", type="positive")
+                ui.notify("Up to date — no changes in Uwazi", type="positive")
     except RuntimeError as exc:  # noqa: BLE001 — a disconnected client cannot show a toast
         logger.debug("could not notify drift verdict (client gone): {}", exc)
 
@@ -2457,12 +2458,12 @@ def _set_drift_error(state: dict[str, Any], text: str) -> None:
     """Write a failed-check verdict onto the header readout (pure-ish).
 
     The check failed, so the dot goes red and the full failure is available in
-    the tooltip; the text stays the two-word verdict the header has room for.
+    the tooltip; the text stays a short verdict the header has room for.
     """
     label = state.get("_drift_label")
     if label is None or label.is_deleted:
         return
-    label.text = "Check failed"
+    label.text = "Could not check"
     label.style(replace="color: var(--uw-emphasis);")
     dot = state.get("_drift_icon")
     if dot is not None and not dot.is_deleted:

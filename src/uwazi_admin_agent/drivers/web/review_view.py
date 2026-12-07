@@ -955,7 +955,7 @@ DRIFT_SYNC_TOOLTIP: str = (
 
 # The status/dot is clickable; the tooltip points that out rather than leaving
 # the check hidden behind a control the operator has to discover.
-DRIFT_CHECK_HINT: str = "Click to check for drift now."
+DRIFT_CHECK_HINT: str = "Click to check Uwazi for changes now."
 
 
 def drift_change_summary(counts: Mapping[str, int] | None) -> str:
@@ -1014,7 +1014,7 @@ def drift_compact_label(
     say which Uwazi the table matches. A limited VALID check (a template
     larger than Uwazi's 10,000-hit search window) keeps its "(limited)" marker:
     the check did run and did find no recent changes, but it compared only the
-    recently edited prefix instead of failing outright with "Check failed".
+    recently edited prefix instead of failing outright with "Could not check".
 
     A DRIFTED verdict names what changed and what to do about it — the counts
     plus "Sync with Uwazi" — instead of a bare "Out of date · checked 13:31"
@@ -1030,9 +1030,9 @@ def drift_compact_label(
         summary = drift_change_summary(counts)
         return f"{summary} — Sync with Uwazi" if summary else "Out of date — Sync with Uwazi"
     return {
-        "error": "Check failed",
+        "error": "Could not check",
         "unknown": "Not checked yet",
-        "checking": "Checking…",
+        "checking": "Checking Uwazi…",
         "syncing": "Syncing with Uwazi…",
     }.get(status, "Not checked yet")
 
@@ -1055,16 +1055,16 @@ def drift_banner_text(
     if syncing:
         return "Syncing with Uwazi…"
     if checking:
-        return "Checking drift…" if not detail else f"Checking drift… (last check: {detail})"
+        return "Checking Uwazi for changes…" if not detail else f"Checking Uwazi for changes… (last check: {detail})"
     if status == "drifted":
         summary = detail or drift_change_summary(counts)
         base = f"Out of date — {summary or 'Uwazi changed since the last sync'}."
         return f"{base} Sync with Uwazi to update this table."
     text = {
-        "unknown": "Drift not checked yet",
+        "unknown": "Not checked yet",
         "valid": "Up to date — no changes in Uwazi since the last sync",
-        "error": "Drift check failed",
-    }.get(status, "Drift not checked yet")
+        "error": "Could not check Uwazi for changes",
+    }.get(status, "Not checked yet")
     if detail:
         return f"{text} — {detail}"
     return text

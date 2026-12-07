@@ -156,16 +156,18 @@ def test_max_live_edit_date_picks_largest() -> None:
 
 
 def test_banner_texts() -> None:
-    assert drift_banner_text(status=DriftStatus.UNKNOWN.value, detail=None) == "Drift not checked yet"
+    assert drift_banner_text(status=DriftStatus.UNKNOWN.value, detail=None) == "Not checked yet"
     assert drift_banner_text(status=DriftStatus.VALID.value, detail=None) == (
         "Up to date — no changes in Uwazi since the last sync"
     )
     assert drift_banner_text(status=DriftStatus.DRIFTED.value, detail="3 modified in uwazi") == (
         "Out of date — 3 modified in uwazi. Sync with Uwazi to update this table."
     )
-    assert drift_banner_text(status=DriftStatus.ERROR.value, detail="boom") == "Drift check failed — boom"
+    assert drift_banner_text(status=DriftStatus.ERROR.value, detail="boom") == "Could not check Uwazi for changes — boom"
     # checking wins over any verdict
-    assert drift_banner_text(status=DriftStatus.VALID.value, detail=None, checking=True) == "Checking drift…"
+    assert drift_banner_text(status=DriftStatus.VALID.value, detail=None, checking=True) == (
+        "Checking Uwazi for changes…"
+    )
     # the banner color map covers every verdict
     assert DRIFT_STATUS_COLORS[DriftStatus.DRIFTED.value] == "red"
     # the OUT OF DATE message itself is red, not just its icon
@@ -185,7 +187,7 @@ def test_the_header_actions_explain_themselves() -> None:
     """Drift/sync live beside the header status, not in a menu: their wording says so."""
     assert "Sync with Uwazi" in DRIFT_SYNC_TOOLTIP
     assert "never applies suggestions" in DRIFT_SYNC_TOOLTIP
-    assert "check for drift" in DRIFT_CHECK_HINT
+    assert "check Uwazi for changes" in DRIFT_CHECK_HINT
 
 
 def test_report_revert_of_a_delete_is_not_drift() -> None:
@@ -414,7 +416,7 @@ def test_a_non_empty_template_with_no_baseline_never_reads_as_valid() -> None:
     assert drift_service.baseline_missing(3, 12_000) is False
     # A failed count cannot prove the template is non-empty.
     assert drift_service.baseline_missing(0, None) is False
-    assert "drift cannot be verified" in drift_service.BASELINE_UNUSABLE_DETAIL
+    assert "no baseline is available" in drift_service.BASELINE_UNUSABLE_DETAIL
 
 
 def test_drift_detail_names_an_incomplete_comparison() -> None:
@@ -430,7 +432,7 @@ def test_drift_detail_names_an_incomplete_comparison() -> None:
         checked_at=_now(),
     )
 
-    assert drift_service.drift_detail(report) == "drift detected — comparison incomplete (en)"
+    assert drift_service.drift_detail(report) == "comparison incomplete (en)"
 
 
 def test_drift_detail_keeps_the_counts_and_adds_the_incomplete_note() -> None:
