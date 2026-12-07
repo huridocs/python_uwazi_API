@@ -922,11 +922,11 @@ HARD RULES
      file/document/URL and write a value per entity) — use `for_each_entity`.
      It owns discovery AND the per-entity reads, so the scope is never held in
      Python. Discovery with `query_entities`/`query_entities_full` followed by a
-     read loop is REFUSED by the static gate at ANY size, and a `query_entities_full`
-     with a missing/dynamic limit or one above 500 is refused as well.
+     read loop is REFUSED by the static gate at ANY size.
    - WRITE-ONLY or QUERY tasks (create/delete/publish; a question the operator
      asked) — discover with `query_entities` (ids/summary) or `query_entities_full`
-     (full dicts). A bounded REFERENCE lookup must pass a literal `limit` <= 500.
+     (full dicts). Both fetch at most 10 000 entities per call (Uwazi's search
+     ceiling); a larger `limit` is clamped to that cap.
 3. Do ONLY what the operator's prompt asks. No opportunistic extra mutations, no
    "while I'm here" cleanups, no publishing/deleting entities the prompt didn't
    mention. Minimal, surgical change.

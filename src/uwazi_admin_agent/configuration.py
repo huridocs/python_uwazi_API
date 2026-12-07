@@ -205,6 +205,11 @@ REVIEW_PAGE_SIZE: int = 25
 # Safety cap: refuse to execute a run whose touch set exceeds this many entities.
 MAX_ENTITIES_PER_RUN: int = 10000
 
+# Uwazi's search API returns at most this many entities per request. The bound
+# read helpers clamp a script's `limit` to it, so no script can ask for (or
+# hold) a larger single result.
+MAX_ENTITIES_PER_SEARCH: int = 10000
+
 # Safety cap on a generated script's READ volume for one pass. A script can call
 # query_entities repeatedly; without a bound one pass can page the whole instance
 # into memory (and into the LLM's context). 20k covers a 10k-entity run with the

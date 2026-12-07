@@ -18,6 +18,17 @@ def test_exhausted_500_retries_are_transient() -> None:
     assert is_transient_error(ResponseError("too many 500 error responses")) is True
 
 
+def test_a_script_rejection_is_never_transient() -> None:
+    """A gate rejection is deterministic: the creation flow must repair it, not
+    retry it as an upstream failure (the old 500-cap text tripped the numeric
+    markers and did exactly that)."""
+    rejection = (
+        "ScriptRejected: query_entities_full() would materialise the discovered set "
+        "(limit=10000, at most 500 may be held). Use for_each_entity(handle, ...)."
+    )
+    assert is_transient_error(rejection) is False
+
+
 def test_gateway_and_timeouts_are_transient() -> None:
     assert is_transient_error("HTTP 502 Bad Gateway") is True
     assert is_transient_error("503 Service Unavailable") is True

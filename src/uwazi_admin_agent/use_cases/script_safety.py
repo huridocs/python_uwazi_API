@@ -116,16 +116,8 @@ def _called_name(node: ast.Call) -> str | None:
     return node.func.id if isinstance(node.func, ast.Name) else None
 
 
-def _literal_int_arg(call: ast.Call, name: str) -> int | None:
-    """The literal integer value of keyword ``name``, or None when absent/dynamic (pure)."""
-    for keyword in call.keywords:
-        if keyword.arg == name and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, int):
-            return keyword.value.value
-    return None
-
-
-def materialisation_problem(code: str, *, limit: int = 500) -> str | None:
-    """Reject a script that materialises a discovered entity set instead of streaming it.
+def materialisation_problem(code: str) -> str | None:
+    """Reject a script that discovers entities and then reads them one by one.
 
     Returns ``None`` when the source is acceptable, else a one-line
     ``ScriptRejected: ...`` message. Accepted shapes:
@@ -133,13 +125,13 @@ def materialisation_problem(code: str, *, limit: int = 500) -> str | None:
     - any script that calls ``for_each_entity`` (the bounded walker);
     - a script that does NOT discover entities (an explicit by-ids loop over a
       handful of ids is fine — there is no scope to materialise);
-    - a bounded ``query_entities_full(limit=N)`` with a LITERAL ``N <= limit``
-      and no per-entity read at all (a small reference lookup).
+    - a discovery that does not read per entity — a QUERY task listing titles or
+      counts. ``query_entities_full`` returns at most 10 000 entities per call
+      (the helper clamps a larger ``limit``), so the held list is bounded by
+      Uwazi's own search ceiling.
 
     Rejected: discovery plus ANY per-entity READ (the read's result is what the
-    script retains — a helper function or comprehension does not change that);
-    discovery plus ``query_entities_full`` with a missing, dynamic, or too-large
-    limit. Both accumulate the scope in Python, which no helper can bound.
+    script retains — a helper function or comprehension does not change that).
     """
     try:
         tree = ast.parse(code)
@@ -151,17 +143,6 @@ def materialisation_problem(code: str, *, limit: int = 500) -> str | None:
         return None
     if not (names & _DISCOVERY_HELPERS):
         return None
-
-    for call in calls:
-        if _called_name(call) != "query_entities_full":
-            continue
-        requested = _literal_int_arg(call, "limit")
-        if requested is None or requested > limit:
-            return (
-                "ScriptRejected: query_entities_full() would materialise the discovered set "
-                f"(limit={requested if requested is not None else 'default/unknown'}, at most {limit} may be held). "
-                "Use for_each_entity(handle, template_name=..., filters=...) — it streams one entity at a time."
-            )
 
     # ANY per-entity read after a discovery: the read's result is what the
     # script keeps, so a helper function or a comprehension is no safer than an

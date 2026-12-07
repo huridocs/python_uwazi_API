@@ -108,30 +108,31 @@ def script_rejection_request(prompt: str, script: str, rejection: str, plan_kind
 
     The crash request tells the model to "fix ONLY what this crash requires"
     and cites helper typos. That is the wrong instruction for a gate rejection:
-    the offending call must be REPLACED, not patched. In particular, a script
-    that discovers entities with ``query_entities_full`` and materialises them
-    has to move the main pass to ``for_each_entity``; a generic crash framing
-    left that call in place and the second pass was rejected for the same
-    reason.
+    the offending construct must be REPLACED, not patched. In particular, a
+    script that discovers entities and then reads them per entity has to move
+    the reads into ``for_each_entity``; a generic crash framing left the read
+    loop in place and the second pass was rejected for the same reason.
     """
     prompt_text = (prompt or "").strip()
     refused = (rejection or "").strip()
     kind_text = f"plan_kind='{plan_kind}'" if (plan_kind or "").strip() else "the same plan_kind it declared"
-    materialisation = "materiali" in refused or "query_entities" in refused
+    materialisation = any(
+        marker in refused for marker in ("materiali", "query_entities", "discovers the entity set", "for_each_entity")
+    )
     if materialisation:
         guidance = (
             "This is not a typo: the gate enforces the script's memory contract. A script that "
-            "discovers entities with `query_entities` / `query_entities_full` and then holds or reads "
-            "them in Python grows with the instance, so it is refused. A task whose scope is the "
-            "instance's entities MUST walk them with the streaming tool:\n\n"
+            "discovers entities with `query_entities` / `query_entities_full` and then reads them "
+            "in a Python loop retains every read result, so it is refused. A task that reads per "
+            "entity MUST walk the scope with the streaming tool:\n\n"
             "    def handle(entity, read):\n"
             "        # entity: {shared_id, title, template_name, language, metadata}\n"
             "        # read:   page(n=1) / segmentation() / files() / file_bytes(name) / url_text()\n"
             "        ...\n"
             '        return {"metadata": {...}, "context": ...}  # or {"skip": reason}\n\n'
             '    summary = for_each_entity(handle, template_name="...", filters=[...])\n\n'
-            "`query_entities_full` is only for a SMALL reference lookup: it must carry a literal "
-            "`limit` of at most 500, and a missing or dynamic limit is refused as well."
+            "`query_entities_full` itself is fine for a query or reference lookup: it fetches at "
+            "most 10 000 entities per call, and a larger `limit` is clamped to that cap."
         )
     else:
         guidance = (

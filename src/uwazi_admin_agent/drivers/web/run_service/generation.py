@@ -377,10 +377,15 @@ async def _create_and_generate(
     try:
         await run_auto_scan(url, name, user, password, budget)
     except PredictionPassError as exc:
+        # A static-gate REJECTION is deterministic: re-running the same source
+        # cannot change the verdict, so it must never take the transient-retry
+        # path or skip the repair turn. (A rejection whose text quoted "500"
+        # used to be classified as transient and failed this way.)
+        rejection = is_script_rejection(str(exc))
         # 1. A TRANSIENT upstream failure (Uwazi/model 5xx, timeout, an exhausted
         #    HTTP retry) is NOT a script bug: retry the PASS once, without
         #    spending an authoring turn on a script that may be correct.
-        if exc.transient:
+        if exc.transient and not rejection:
             logger.warning(
                 "run {}: the first plan pass hit a transient upstream failure ({}); retrying the pass",
                 name,
@@ -395,18 +400,19 @@ async def _create_and_generate(
                 return
             except PredictionPassError as retry_error:
                 exc = retry_error
+                rejection = is_script_rejection(str(exc))
         # 2. SELF-REPAIR: a script CRASH during the FIRST plan pass is a model
         #    typo (the wrong helper name, an attribute the result object does
         #    not have); a safety-gate REJECTION is a source SHAPE the gate
         #    refuses before running. Both are re-opened in the same generation
         #    turn with the failed source and the exact error; a rejection has its
-        #    own instruction (restructure with for_each_entity) and gets ONE
+        #    own instruction (restructure the refused shape) and gets ONE
         #    recheck, because the gate can be evaluated without a plan pass. An
         #    intent-gate REFUSAL is not repaired: that is the design answering
         #    the prompt, and re-authoring it would not know what to change.
         repaired = (
             None
-            if exc.refused or exc.transient
+            if exc.refused or (exc.transient and not rejection)
             else await _repair_failed_plan(
                 use_case,
                 prompt=final_prompt,

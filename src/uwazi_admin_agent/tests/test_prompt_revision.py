@@ -185,9 +185,10 @@ def test_script_repair_request_without_a_failed_script_skips_the_source_section(
 
 
 REJECTION = (
-    "ScriptRejected: query_entities_full() would materialise the discovered set "
-    "(limit=10000, at most 500 may be held). Use for_each_entity(handle, template_name=..., "
-    "filters=...) — it streams one entity at a time."
+    "ScriptRejected: this script discovers the entity set and then reads entities "
+    "(get_segmentation), so memory grows with the scope. Use for_each_entity(handle, template_name=..., "
+    "filters=...) with a per-entity handler — the tool fetches one entity, calls the handler, records "
+    "the result and drops it."
 )
 
 
@@ -209,9 +210,9 @@ def test_script_rejection_request_asks_for_a_rewrite_not_a_typo_patch() -> None:
     assert request.startswith("Link Rec.states from rec text.")
     assert SCRIPT_REJECTED_HEADING in request
     assert "limit=10000" in request
-    # The gate's rule, stated as a rewrite: stream the scope, bound the lookup.
+    # The gate's rule, stated as a rewrite: stream the reads, keep queries bounded.
     assert "for_each_entity" in request
-    assert "literal `limit` of at most 500" in request
+    assert "most 10 000 entities per call" in request
     assert "plan_kind='changes'" in request
     # The crash request's "patch only the typo" instruction would hide the fix.
     assert "Fix ONLY what this crash requires" not in request

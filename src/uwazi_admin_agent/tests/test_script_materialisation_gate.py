@@ -72,35 +72,40 @@ result = lookup
     assert materialisation_problem(code) is None
 
 
-def test_full_query_without_a_limit_is_rejected() -> None:
+def test_full_query_without_a_limit_is_accepted() -> None:
+    """The helper defaults to Uwazi's 10 000-entity ceiling, so a query that
+    holds the result is bounded; the shape the prompt teaches for "list the
+    names" tasks must not be rejected."""
     code = """
 entities = query_entities_full("by_template", template_name="Document")
-result = len(entities)
+result = [e["title"] for e in entities]
 """
-    problem = materialisation_problem(code)
-    assert problem is not None
-    assert "query_entities_full()" in problem
+    assert materialisation_problem(code) is None
 
 
-def test_full_query_with_a_large_limit_is_rejected() -> None:
+def test_full_query_at_the_platform_cap_is_accepted() -> None:
     code = """
 entities = query_entities_full("by_template", template_name="Document", limit=10000)
 result = len(entities)
 """
-    problem = materialisation_problem(code)
-    assert problem is not None
-    assert "at most 500" in problem
+    assert materialisation_problem(code) is None
 
 
-def test_full_query_with_a_dynamic_limit_is_rejected() -> None:
+def test_full_query_above_the_cap_is_accepted_because_the_helper_clamps() -> None:
+    code = """
+entities = query_entities_full("by_template", template_name="Document", limit=999999)
+result = len(entities)
+"""
+    assert materialisation_problem(code) is None
+
+
+def test_full_query_with_a_computed_limit_is_accepted() -> None:
     code = """
 n = 10000
 entities = query_entities_full("by_template", template_name="Document", limit=n)
 result = len(entities)
 """
-    problem = materialisation_problem(code)
-    assert problem is not None
-    assert "default/unknown" in problem
+    assert materialisation_problem(code) is None
 
 
 def test_read_in_a_list_comprehension_is_rejected() -> None:

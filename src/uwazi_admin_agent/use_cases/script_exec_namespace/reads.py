@@ -9,7 +9,7 @@ from typing import Any
 
 from loguru import logger
 
-from uwazi_admin_agent.configuration import MAX_ENTITIES_READ_PER_PASS
+from uwazi_admin_agent.configuration import MAX_ENTITIES_PER_SEARCH, MAX_ENTITIES_READ_PER_PASS
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory
 from uwazi_agent.domain.agent_entity import AgentEntity
@@ -265,6 +265,16 @@ def coerce_search_filters(filters: list | None) -> list[AgentSearchFilter]:
     return coerced
 
 
+def clamp_search_limit(limit: int) -> int:
+    """Uwazi's per-request ceiling: a script's ``limit`` never exceeds it (pure).
+
+    The bound helpers default to ``MAX_ENTITIES_PER_SEARCH``; a script that
+    omits the argument, computes it, or asks for more is clamped here, so the
+    result it holds is always bounded by the platform's own search ceiling.
+    """
+    return min(max(int(limit), 0), MAX_ENTITIES_PER_SEARCH)
+
+
 def _run_search_mode(
     entity_api: EntityApiPort,
     loop: asyncio.AbstractEventLoop,
@@ -288,6 +298,10 @@ def _run_search_mode(
     carries every matched entity; the caller picks the view). Non-search modes
     never reach here — both factories reject them first.
     """
+    # Uwazi returns at most MAX_ENTITIES_PER_SEARCH entities per request: clamp
+    # here so a missing/huge/script-computed `limit` can never ask for more, and
+    # a held query result is always bounded by the platform's own ceiling.
+    limit = clamp_search_limit(limit)
     started = time.monotonic()
     if mode == "by_text":
         if not search_term:

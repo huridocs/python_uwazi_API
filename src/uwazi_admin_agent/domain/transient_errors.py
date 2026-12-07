@@ -112,6 +112,13 @@ def is_transient_error(exc: BaseException | str | None) -> bool:
     text = _text_of(exc).lower()
     if not text.strip():
         return False
+    if text.lstrip().startswith("scriptrejected:"):
+        # A safety-gate rejection is a deterministic script-shape verdict, not
+        # an upstream condition: retrying the same source cannot change it, and
+        # the creation flow must run its repair turn instead. (The old
+        # 500-cap message quoted "500", which the numeric markers below read as
+        # an HTTP status and retried as a "transient" failure.)
+        return False
     if _RATE_LIMIT_PATTERN.search(text):
         return True
     if _CLIENT_ERROR_PATTERN.search(text) and "429" not in text:
