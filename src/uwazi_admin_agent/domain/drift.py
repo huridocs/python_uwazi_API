@@ -260,8 +260,10 @@ def build_probe_result(
     adapter's shape. ``baseline_max_by_shared_id`` maps each baseline sharedId
     to the max editDate recorded for it (None = unknown — treated as no-drift
     so a run synced before this feature cannot be spam-flagged). An id in
-    ``excluded_ids`` (the run's own writes) never counts as drift: its bump is
-    the run's own doing.
+    ``excluded_ids`` never counts as drift (a caller-supplied exclusion). The
+    drift use case passes NO exclusions: the run's own writes are already folded
+    into the baseline by the post-apply re-capture, and excluding its planned
+    ids would hide a later edit made by another run.
     """
     entries: list[DriftEntry] = []
     for shared_id, live in probed.items():
@@ -293,7 +295,7 @@ def build_report(
     ``edit_date``); ``baseline`` maps sharedId → the max recorded editDate
     (None = never seen). Classification:
 
-    * live ``edit_date > baseline`` (and id not run-written) → **modified**
+    * live ``edit_date > baseline`` (and id not in ``excluded_ids``) → **modified**
     * live id absent from the baseline → **new**
     * baseline id absent from the live scan → **missing**, unless any scan
       language failed (a partial scan must not flag deletions it never saw).

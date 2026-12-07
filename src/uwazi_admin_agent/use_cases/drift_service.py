@@ -264,7 +264,9 @@ def scan_drift_report(
     """
     manifest = backup_store.load_manifest(run_id)
     aliases = {entry.shared_id: entry.restored_shared_id for entry in manifest.deleted if entry.restored_shared_id}
-    run_written = {e.shared_id for e in (*manifest.modified, *manifest.created, *manifest.deleted)}
+    # No excluded ids: the run's own writes are folded into the baseline by the
+    # post-apply re-capture, and excluding its PLANNED ids would hide a later
+    # edit to the same entity made by another run or a human.
     languages = languages_for_run(run_id, store)
     live: list[dict[str, Any]] = []
     scan_failed: list[str] = []
@@ -292,7 +294,7 @@ def scan_drift_report(
     return build_report(
         live=live,
         baseline=baseline_rows_from_store(store, run_id),
-        excluded_ids=run_written,
+        excluded_ids=set(),
         languages_failed=scan_failed,
         checked_at=now,
         files=file_entries,
@@ -458,11 +460,13 @@ def check_drift(
     manifest = backup_store.load_manifest(run_id)
     # The alias mapping keeps a reverted DELETE from reading as drift: the diff
     # treats the minted id as the baseline entry's presence (no NEW, no MISSING).
-    # The minted id is deliberately NOT added to ``run_written`` — the baseline
-    # re-sync after the revert records its editDate, so a LATER human edit of the
-    # restored entity is still reported as MODIFIED.
+    #
+    # Do NOT exclude the run's own write ids: the baseline is re-captured after
+    # every apply (``refresh_baseline_after_run``), so its own writes are already
+    # the reference. Excluding the planned ids hid a LATER edit to the same
+    # entity made by another run — a sibling run applying a suggestion left this
+    # table reading "Up to date".
     aliases = {entry.shared_id: entry.restored_shared_id for entry in manifest.deleted if entry.restored_shared_id}
-    run_written = {e.shared_id for e in (*manifest.modified, *manifest.created, *manifest.deleted)}
 
     baseline_max_edit_date = baseline_max(store, run_id)
     template_name = dominant_template_name(store, run_id)
@@ -521,7 +525,7 @@ def check_drift(
         prior_limited = baseline_count is not None and (baseline_count.detail or "").startswith(WINDOW_LIMITED_PREFIX)
         window_limited = baseline_is_window_limited(len(baseline_map), live_count) or prior_limited
         limited_detail = window_limited_detail(live_count) if window_limited else None
-        entries = build_probe_result(probed, baseline_map, run_written)
+        entries = build_probe_result(probed, baseline_map, set())
         baseline_count_value = baseline_count.live_count if baseline_count is not None else None
         count_drift = live_count is not None and baseline_count_value is not None and live_count != baseline_count_value
         try:
@@ -551,7 +555,7 @@ def check_drift(
                 report = build_report(
                     live=live,
                     baseline=baseline_map,
-                    excluded_ids=run_written,
+                    excluded_ids=set(),
                     languages_failed=unscanned,
                     checked_at=now,
                     files=file_entries,

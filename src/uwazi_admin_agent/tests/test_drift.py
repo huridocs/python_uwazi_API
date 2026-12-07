@@ -468,8 +468,12 @@ class _WindowProbe:
 class _ManifestStore:
     """A real (file-free) backup store returning one literal manifest."""
 
+    def __init__(self, modified_ids: tuple[str, ...] = ()) -> None:
+        self._modified_ids = modified_ids
+
     def load_manifest(self, run_id: str):
         from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus
+        from uwazi_admin_agent.domain.snapshot import EntityIdentity
 
         return MigrationManifest(
             run_id=run_id,
@@ -477,6 +481,7 @@ class _ManifestStore:
             prompt="literal test run",
             script="result = 1",
             status=RunStatus.PLANNED,
+            modified=[EntityIdentity(shared_id=shared_id) for shared_id in self._modified_ids],
         )
 
 
@@ -621,3 +626,78 @@ def test_a_drifted_check_persists_what_changed(tmp_path) -> None:
     assert state.modified_count == 1
     assert state.new_count == 0
     assert state.change_count() == 1
+
+
+def test_a_sibling_runs_edit_to_a_planned_entity_is_drift(tmp_path) -> None:
+    """Run 1 planned to write 'a' but never applied it; another run wrote it
+    later. The planned-write ids used to be excluded from the comparison, so the
+    table kept reading "Up to date" after a sibling run's apply."""
+    from uwazi_admin_agent.domain.drift import DriftStatus
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+    store.replace_drift_baseline(
+        "run-1",
+        [
+            drift_service.DriftBaselineRow(
+                run_id="run-1",
+                shared_id="a",
+                language="en",
+                edit_date=10,
+                captured_at=_now(),
+            )
+        ],
+    )
+    store.set_drift_state(
+        "run-1",
+        status=DriftStatus.VALID,
+        checked_at=_now(),
+        checked_by="sync",
+        live_count=12_000,
+    )
+
+    state = drift_service.check_drift(
+        store,
+        _WindowProbe(recent={"a": 99}),
+        _ManifestStore(modified_ids=("a",)),
+        None,
+        None,
+        lambda _name: "tpl-1",
+        "run-1",
+        by="manual",
+    )
+
+    assert state.status is DriftStatus.DRIFTED
+    assert state.modified_count == 1
+
+
+def test_a_sync_scan_sees_a_sibling_edit_to_a_planned_entity(tmp_path) -> None:
+    """The Sync's change scan must see it too, so it re-reads the entity."""
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+    store.replace_drift_baseline(
+        "run-1",
+        [
+            drift_service.DriftBaselineRow(
+                run_id="run-1",
+                shared_id="a",
+                language="en",
+                edit_date=10,
+                captured_at=_now(),
+            )
+        ],
+    )
+
+    report = drift_service.scan_drift_report(
+        store,
+        _SyncProbe(),
+        None,
+        None,
+        _ManifestStore(modified_ids=("a",)),
+        "run-1",
+        "tpl-1",
+        _now(),
+    )
+
+    assert [entry.shared_id for entry in report.modified] == ["a"]
