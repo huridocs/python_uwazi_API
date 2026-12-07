@@ -613,6 +613,41 @@ def test_drift_compact_label_names_the_changes_and_the_action() -> None:
     assert drift_compact_label("drifted") == "Out of date — Sync with Uwazi"
 
 
+def test_drift_compact_label_names_the_instance_it_is_about() -> None:
+    """Two open windows on two instances look alike; a VALID verdict says which."""
+    from uwazi_admin_agent.drivers.web.review_view import drift_compact_label
+
+    assert drift_compact_label("valid", instance="upr-info.org") == (
+        "Up to date with the Uwazi instance upr-info.org"
+    )
+    assert drift_compact_label(
+        "valid",
+        "limited check: compared the 10,000 most recently edited entities",
+        instance="upr-info.org",
+    ) == "Up to date with the Uwazi instance upr-info.org (limited)"
+    # The instance qualifies ONLY the valid verdict; the others keep their label.
+    assert drift_compact_label("error", "no baseline", instance="upr-info.org") == "Check failed"
+    assert drift_compact_label("valid", instance="") == "Up to date"
+
+
+def test_instance_display_name_is_the_url_host() -> None:
+    from uwazi_admin_agent.drivers.web.review_view import instance_display_name
+
+    assert instance_display_name("http://localhost:3000") == "localhost:3000"
+    assert instance_display_name("https://www.upr-info.org/") == "www.upr-info.org"
+    assert instance_display_name("  https://example.uwazi.io \n") == "example.uwazi.io"
+    assert instance_display_name("") == ""
+    assert instance_display_name("not-a-url") == "not-a-url"
+
+
+def test_compact_label_and_checked_time_read_as_one_sentence() -> None:
+    from uwazi_admin_agent.drivers.web.review_view import drift_banner_time, drift_compact_label
+
+    label = drift_compact_label("valid", instance="localhost:3000")
+    checked = drift_banner_time(datetime(2026, 1, 1, 15, 11, tzinfo=timezone.utc))
+    assert label + checked == "Up to date with the Uwazi instance localhost:3000 · checked 15:11"
+
+
 def test_filter_from_controls_maps_date_ranges_to_epoch_bounds() -> None:
     from uwazi_admin_agent.domain.entity_dates import date_range_ms
 

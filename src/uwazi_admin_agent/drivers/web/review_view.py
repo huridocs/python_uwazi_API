@@ -13,6 +13,7 @@ Keeping this module free of NiceGUI imports is what makes it directly testable.
 from __future__ import annotations
 
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
 from uwazi_admin_agent.domain.entity_dates import date_range_label, date_range_ms
@@ -985,30 +986,50 @@ def drift_change_summary(counts: Mapping[str, int] | None) -> str:
     return ", ".join(parts)
 
 
+def instance_display_name(url: str) -> str:
+    """The short name of a Uwazi instance for the review header (pure).
+
+    The URL's host (with its port when present): ``http://localhost:3000`` →
+    ``localhost:3000``, ``https://www.upr-info.org/`` → ``www.upr-info.org``.
+    A value that does not parse to a host is trimmed and returned as-is, so
+    the caller never renders an empty name in its place.
+    """
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    return urlsplit(text).netloc or text
+
+
 def drift_compact_label(
     status: str,
     detail: str | None = None,
     counts: Mapping[str, int] | None = None,
+    instance: str | None = None,
 ) -> str:
     """The header's short drift label for one verdict (pure).
 
-    A limited VALID check (a template larger than Uwazi's 10,000-hit search
-    window) says so: the check did run and did find no recent changes, but it
-    compared only the recently edited prefix instead of failing outright with
-    "Check failed".
+    A VALID verdict names the instance it is about —
+    ``Up to date with the Uwazi instance upr-info.org`` — because two open
+    windows on two instances look identical and a bare "Up to date" does not
+    say which Uwazi the table matches. A limited VALID check (a template
+    larger than Uwazi's 10,000-hit search window) keeps its "(limited)" marker:
+    the check did run and did find no recent changes, but it compared only the
+    recently edited prefix instead of failing outright with "Check failed".
 
     A DRIFTED verdict names what changed and what to do about it — the counts
     plus "Sync with Uwazi" — instead of a bare "Out of date · checked 13:31"
     that made the operator open the tooltip to learn whether anything had
     actually changed. Legacy verdicts without counts keep the plain label.
     """
-    if status == "valid" and (detail or "").startswith(DRIFT_LIMITED_MARKER):
-        return "Up to date (limited)"
+    if status == "valid":
+        label = f"Up to date with the Uwazi instance {instance}" if instance else "Up to date"
+        if (detail or "").startswith(DRIFT_LIMITED_MARKER):
+            return f"{label} (limited)"
+        return label
     if status == "drifted":
         summary = drift_change_summary(counts)
         return f"{summary} — Sync with Uwazi" if summary else "Out of date — Sync with Uwazi"
     return {
-        "valid": "Up to date",
         "error": "Check failed",
         "unknown": "Not checked yet",
         "checking": "Checking…",
@@ -1182,6 +1203,7 @@ __all__ = [
     "filter_has_choices",
     "filter_options",
     "format_cost",
+    "instance_display_name",
     "match_label",
     "modified_label",
     "bulk_revert_label",

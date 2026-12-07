@@ -57,6 +57,7 @@ from uwazi_admin_agent.drivers.web.review_view import (
     expansion_mode,
     filter_from_controls,
     filter_options,
+    instance_display_name,
     language_filter_options,
     performance_visible,
     property_filter_options,
@@ -217,8 +218,12 @@ def _apply_drift_state(
         }
         # A window-limited VALID check says "(limited)" beside its time: the
         # check ran and found no recent changes, but it could not compare the
-        # whole template. The tooltip keeps the full sentence.
-        self_text = drift_compact_label(key, stored.detail, counts) + drift_banner_time(stored.checked_at)
+        # whole template. The verdict also NAMES the instance it is about:
+        # two windows on two instances look identical, so a bare "Up to date"
+        # does not say which Uwazi the table matches. The tooltip keeps the
+        # full sentence.
+        instance = instance_display_name(str(state.get("instance_url") or ""))
+        self_text = drift_compact_label(key, stored.detail, counts, instance) + drift_banner_time(stored.checked_at)
         full_text = drift_banner_text(status=key, detail=stored.detail, counts=counts)
     label.text = self_text
     label.style(replace=f"color: {_DRIFT_TEXT_COLORS.get(key, 'var(--uw-ink-tertiary)')};")
