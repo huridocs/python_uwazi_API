@@ -67,14 +67,43 @@ Create a `.env` file in the repo root with:
 UWAZI_URL=http://localhost:3000
 UWAZI_USER=your-admin-account
 UWAZI_PASSWORD=your-admin-password
+
+# LLM backend: ollama (default) | opencode | openrouter
+LLM_PROVIDER=ollama
 OLLAMA_API_KEY=<api-key>
+
+# when LLM_PROVIDER=opencode (instead of OLLAMA_API_KEY)
+# OPENCODE_API_KEY=oc_sk_...
+# OPENCODE_MODEL=deepseek-v4.1-flash
 ```
 
 - `UWAZI_URL`, `UWAZI_USER`, `UWAZI_PASSWORD` — required; validated at the web
   login gate. **There is no default account**: an empty username or password is
   refused without ever contacting the Uwazi instance.
-- `OLLAMA_API_KEY` — required by the LLM adapter. This is a key for the hosted
-  API at `https://ollama.com/v1`, not a local Ollama install.
+- `LLM_PROVIDER` — which backend every agent LLM call uses: `ollama` (default),
+  `opencode` (OpenCode Console's OpenAI-compatible gateway), or `openrouter`.
+  An unknown value is refused when the LLM is built instead of silently falling
+  back to ollama.
+- `OLLAMA_API_KEY` — required when `LLM_PROVIDER=ollama` (the default). This is
+  a key for the hosted API at `https://ollama.com/v1`, not a local Ollama
+  install.
+- `OPENCODE_API_KEY` — required when `LLM_PROVIDER=opencode`; a Console API key
+  (`oc_sk_...`). `OPENCODE_MODEL` (default `deepseek-v4.1-flash`) and
+  `OPENCODE_BASE_URL` (default `https://opencode.ai/inference/openai/v1`; use
+  `https://opencode.ai/inference/go/openai/v1` for a Go subscription) are
+  optional. Free-tier `*-free` models are refused with HTTP 403 outside the
+  `opencode` CLI, so use a paid model here.
+- `OPENROUTER_API_KEY` — required when `LLM_PROVIDER=openrouter`, together with
+  `OPENROUTER_MODEL` (OpenRouter has no default model).
+- `LLM_MODEL` — overrides the active provider's default model (it wins over
+  `OLLAMA_MODEL` / `OPENCODE_MODEL` / `OPENROUTER_MODEL`).
+- `LLM_MAX_OUTPUT_TOKENS` — per-call output ceiling, 262144 by default for
+  every provider.
+- `LLM_PRICE_INPUT_PER_MTOK`, `LLM_PRICE_OUTPUT_PER_MTOK` — rates behind the
+  dollar cap on generated-script LLM calls. The provider's default model is
+  priced from the catalog automatically; any other model stays "pricing
+  unconfigured" (the dialog says so and no dollar cap is projected) until you
+  set these explicitly.
 - `ADMIN_WEB_PORT` (default `5055`), `ADMIN_WEB_STORAGE_SECRET`,
   `ADMIN_WEB_PUBLIC_URL`, `UWAZI_ADMIN_FILE_CACHE=0` (disables the per-instance
   disk cache, which can grow up to 4 GiB under

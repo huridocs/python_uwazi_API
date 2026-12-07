@@ -7,8 +7,10 @@ multi-inherits all the ports), the admin agent's raw
 :class:`UwaziEntityRepository` over the same client, a
 :class:`FilesystemBackupStore` rooted at the instance's ``runs`` dir (one run = one folder,
 per the Phase-5 alignment of ``configuration.py``), a :class:`JsonlAuditLog`
-over the same root (Phase 6 — every write is audited), an :class:`OllamaAdapter`
-LLM, and the :class:`AdminAgentDeps` the generation agent runs against.
+over the same root (Phase 6 — every write is audited), the
+``LLM_PROVIDER``-selected LLM adapter
+(:func:`uwazi_agent.adapters.llm.factory.build_llm`), and the
+:class:`AdminAgentDeps` the generation agent runs against.
 
 Phase 6 also pre-builds a :class:`RevertRunUseCase` (wired with the audit log so
 auto-revert records too) and a :class:`VerifyRevertUseCase` (post-revert
@@ -96,7 +98,7 @@ from uwazi_admin_agent.ports.url_fetcher_port import UrlFetcherPort
 from uwazi_admin_agent.use_cases.admin_agent_deps import AdminAgentDeps
 from uwazi_admin_agent.use_cases.revert_run_use_case import RevertRunUseCase
 from uwazi_admin_agent.use_cases.verify_revert_use_case import VerifyRevertUseCase
-from uwazi_agent.adapters.llm.ollama_adapter import OllamaAdapter
+from uwazi_agent.adapters.llm.factory import build_llm
 from uwazi_agent.adapters.uwazi_api.uwazi_api_adapter import UwaziApiAdapter
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 from uwazi_agent.ports.llm_port import LlmPort
@@ -316,7 +318,7 @@ def build_runtime(
     )
     backup_store = build_backup_store(url)
     audit_log = build_audit_log(url)
-    llm = OllamaAdapter()
+    llm = build_llm()
     url_fetcher: UrlFetcherPort = HttpUrlFetcherAdapter()
     base_translation: TranslationPort = UwaziTranslationRepository(api.client)
     translation_port: TranslationPort | None = (

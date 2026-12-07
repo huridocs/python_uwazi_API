@@ -1,11 +1,49 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+from uwazi_agent.llm_catalog import (
+    DEFAULT_PROVIDER,
+    PROVIDERS,
+    ProviderSpec,
+    resolve_max_output_tokens,
+    resolve_model,
+    resolve_prices,
+    resolve_provider,
+)
+
 # The package directory (``src/uwazi_admin_agent/``). The admin agent's runtime
 # data lives in a self-contained ``data/`` subdir here so it is clearly scoped to
 # this package and does not collide with the other packages in the repo.
 ROOT_PATH: Path = Path(__file__).parent.parent.parent.resolve()
 DATA_DIR: Path = ROOT_PATH / "data"
+
+# ``.env`` is loaded here (idempotent; an already-exported value wins) because
+# the LLM prices and output budget below are resolved once, at import, for the
+# ACTIVE provider selected with ``LLM_PROVIDER``.
+_ENV_LOADED: bool = load_dotenv(ROOT_PATH / ".env")
+
+
+def _active_llm() -> tuple[ProviderSpec, str]:
+    """The selected ``(provider, model)`` pair.
+
+    A resolution error falls back to the catalog default HERE (the UI must still
+    render prices and model labels); the hard failure happens when the LLM port
+    is actually built, where the error names the variable to set.
+    """
+    try:
+        spec = resolve_provider(os.environ)
+        return spec, resolve_model(spec, os.environ)
+    except RuntimeError:
+        spec = PROVIDERS[DEFAULT_PROVIDER]
+        return spec, spec.default_model
+
+
+_LLM_PROVIDER, _LLM_MODEL = _active_llm()
+LLM_PROVIDER_NAME: str = _LLM_PROVIDER.name
+# The label the operator sees: ``<provider>/<model>``.
+LLM_ACTIVE_MODEL: str = f"{LLM_PROVIDER_NAME}/{_LLM_MODEL}"
 
 # Per-instance data root. ``UWAZI_URL`` may name ONE instance or a
 # comma-separated LIST of them; every instance gets its own tree under
@@ -22,18 +60,19 @@ INSTANCE_IDS_DIR: Path = DATA_DIR / "instances"
 MAX_LLM_CALLS: int = 70
 
 # Output token budget per LLM call (pydantic-ai ``ModelSettings["max_tokens"]``).
-# The shared ``OllamaAdapter.get_model()`` builds the model with NO ``settings``, so
-# pydantic-ai falls back to the provider's default output limit. A long script (a
-# multi-group merge can be 100+ lines) plus the ``GeneratedScript`` JSON wrapping +
-# reasoning exceeds that default, and pydantic-ai aborts the whole ``generate`` with
+# The adapter builds the model with NO ``settings``, so pydantic-ai falls back to
+# the provider's default output limit. A long script (a multi-group merge can be
+# 100+ lines) plus the ``GeneratedScript`` JSON wrapping + reasoning exceeds that
+# default, and pydantic-ai aborts the whole ``generate`` with
 # ``UnexpectedModelBehavior: Model token limit (provider default) exceeded before
 # any response was generated`` on the final emit. Short scripts fit the default -> the
 # failure is intermittent. We set ``max_tokens`` on the admin agent's generation
 # ``Agent`` (not the shared adapter) so the fix is scoped to this package. This is a
 # per-call OUTPUT budget; it is independent of ``MAX_LLM_CALLS`` (a per-run REQUEST
-# count), so raising it does not lower the request budget. 32768 comfortably fits a
-# long merge script; it is a ceiling, not a target (shorter outputs cost nothing more).
-LLM_MAX_OUTPUT_TOKENS: int = 262144
+# count), so raising it does not lower the request budget. It is 262144 for
+# every provider and ``LLM_MAX_OUTPUT_TOKENS`` overrides it. It is a ceiling,
+# not a target (shorter outputs cost nothing more).
+LLM_MAX_OUTPUT_TOKENS: int = resolve_max_output_tokens(_LLM_PROVIDER, os.environ)
 
 # Total attempts for one upstream call (LLM request, or a script's
 # llm_complete/llm_map) when the failure is a temporary 5xx/timeout. The Uwazi
@@ -110,10 +149,14 @@ DUMMY_LANGUAGE: str = "en"
 # against a user-approved :class:`LlmBudget`: the DOLLAR cap is the
 # AUTHORITATIVE limit (enforced before each call against the price-derived
 # cost, aborting the pass cleanly); the request count is a backstop against
-# cheap-call runaway loops. The prices below convert usage into that money —
-# placeholders pending real ollama.com pricing, overridable via the environment.
-LLM_PRICE_INPUT_PER_MTOK: float = float(os.environ.get("LLM_PRICE_INPUT_PER_MTOK", "0.14"))
-LLM_PRICE_OUTPUT_PER_MTOK: float = float(os.environ.get("LLM_PRICE_OUTPUT_PER_MTOK", "0.55"))
+# cheap-call runaway loops. The prices below convert usage into that money.
+# They are provider-aware: the catalog price of the provider's DEFAULT model
+# (``LLM_PROVIDER``) applies, and any other model stays UNPRICED (0.0) unless the
+# operator sets ``LLM_PRICE_*`` — pricing one model at another's rate would make
+# the dollar cap silently wrong. ``LLM_PRICE_*`` always overrides.
+LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK = resolve_prices(
+    _LLM_PROVIDER, _LLM_MODEL, os.environ
+)
 
 # Entities per ``llm_map`` call: the batch size the helper splits its input list
 # into, so one LLM request covers many entities (and the request cap is spent

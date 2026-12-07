@@ -6,8 +6,10 @@ from pydantic_ai.models import Model
 class LlmPort(ABC):
     """Provider-agnostic LLM port.
 
-    Implementations (Ollama, OpenRouter, ...) create a pydantic-ai Model.
-    The use case is responsible for building the Agent and running it.
+    Implementations (Ollama, OpenCode, OpenRouter, ...) create a pydantic-ai
+    Model. ``uwazi_agent.adapters.llm.factory.build_llm`` picks the one named by
+    ``LLM_PROVIDER``. The use case is responsible for building the Agent and
+    running it.
     """
 
     @abstractmethod

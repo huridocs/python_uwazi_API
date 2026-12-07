@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from loguru import logger
 
-from uwazi_agent.adapters.llm.ollama_adapter import OllamaAdapter
+from uwazi_agent.adapters.llm.factory import build_llm
 from uwazi_agent.adapters.uwazi_api.uwazi_api_adapter import UwaziApiAdapter
 from uwazi_agent.drivers.rest.models.ai_job_request import AIJobRequest
 from uwazi_agent.drivers.rest.models.ai_job_response import AIJobResponse
@@ -154,7 +154,7 @@ async def _run_agent(job_id: str, request: AIJobRequest) -> None:
         # a slow/Uwazi-down handshake can never stop uvicorn from serving.
         uwazi_api = await asyncio.to_thread(create_uwazi_api_adapter, request.credentials)
 
-        llm = OllamaAdapter()
+        llm = build_llm()
 
         use_case = RunAgentUseCase(
             llm=llm,

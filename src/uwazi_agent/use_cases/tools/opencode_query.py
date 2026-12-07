@@ -1,10 +1,18 @@
 import asyncio
+import os
 
 from loguru import logger
 from pydantic_ai import RunContext
 
 from uwazi_agent import configuration
+from uwazi_agent.llm_catalog import PROVIDERS, cli_model_ref
 from uwazi_agent.use_cases.tools.dependencies import UwaziAgentToolsDependencies
+
+# The ``opencode`` CLI authenticates on its own (``opencode auth login`` /
+# the repo ``opencode.json``), so its model is configured separately from the
+# agent's ``LLM_PROVIDER``. Default: the ollama-cloud model this tool has always
+# used; set ``OPENCODE_QUERY_MODEL`` (a full ``provider/model`` ref) to change it.
+_DEFAULT_QUERY_MODEL = cli_model_ref(PROVIDERS["ollama"], configuration.MODEL)
 
 
 async def opencode_query(
@@ -26,12 +34,12 @@ async def opencode_query(
         The trimmed stdout produced by ``opencode``, or an error message.
     """
     repository_path = configuration.UWAZI_REPOSITORY_PATH
-    model = configuration.MODEL.replace(":cloud", "")
+    model_ref = os.environ.get("OPENCODE_QUERY_MODEL", "").strip() or _DEFAULT_QUERY_MODEL
 
     logger.info(
         "opencode_query: repo={} model={} question={!r}",
         repository_path,
-        model,
+        model_ref,
         question,
     )
 
@@ -40,7 +48,7 @@ async def opencode_query(
             "opencode",
             "run",
             "-m",
-            f"ollama-cloud/{model}",
+            model_ref,
             "--dir",
             str(repository_path),
             "--format",

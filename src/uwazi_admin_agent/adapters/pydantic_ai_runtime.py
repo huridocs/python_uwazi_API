@@ -3,7 +3,8 @@
 A generated script's ``llm_complete`` / ``llm_map`` helpers need plain text
 calls with no tools, no deps, and no structured output — the opposite of the
 generation agent. This adapter builds a minimal tool-free ``Agent`` per call
-site on the model the shared :class:`LlmPort` hands out (``OllamaAdapter``),
+site on the model the shared :class:`LlmPort` hands out (built by
+``uwazi_agent.adapters.llm.factory.build_llm`` from ``LLM_PROVIDER``),
 runs it, and converts pydantic-ai's ``RunUsage`` into the port's
 :class:`~uwazi_admin_agent.domain.llm_budget.LlmUsage`.
 

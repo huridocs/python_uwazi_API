@@ -17,9 +17,10 @@ cost math and the ledger's abort semantics. The only mutable piece is
 :class:`LlmLedger`, which is deliberately explicit about its single atomic
 operation (``reserve`` then ``record``).
 
-Money is a real enforced limit now: the operator's prices are placeholders
-(configuration.py), so the dollar cap is enforced against the price-derived
-cost estimate; the request ceiling is the hard backstop.
+Money is a real enforced limit now: the prices are provider-aware
+(``configuration.py`` resolves them from ``LLM_PROVIDER``), so the dollar cap is
+enforced against the price-derived cost estimate; the request ceiling is the
+hard backstop.
 """
 
 from __future__ import annotations

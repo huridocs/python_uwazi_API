@@ -1,11 +1,32 @@
+# LLM backend selection, shared by every service that builds the agent's LLM.
+# ``LLM_PROVIDER`` defaults to ``ollama``; set it in the repo ``.env`` (compose
+# interpolates that file) or the shell to switch. Empty values keep the app's
+# own defaults, so a bare ``.env`` still runs ollama.
+x-llm-env: &llm-env
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
+  LLM_MODEL: ${LLM_MODEL:-}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+  OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+  OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-}
+  OPENCODE_QUERY_MODEL: ${OPENCODE_QUERY_MODEL:-}
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OPENROUTER_MODEL: ${OPENROUTER_MODEL:-}
+  OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
+  LLM_MAX_OUTPUT_TOKENS: ${LLM_MAX_OUTPUT_TOKENS:-}
+  LLM_PRICE_INPUT_PER_MTOK: ${LLM_PRICE_INPUT_PER_MTOK:-}
+  LLM_PRICE_OUTPUT_PER_MTOK: ${LLM_PRICE_OUTPUT_PER_MTOK:-}
+
 services:
   uwazi-agent:
     build: .
     network_mode: host
     environment:
-      - OLLAMA_API_KEY=${OLLAMA_API_KEY}
-      - GRAYLOG_IP=${GRAYLOG_IP:-}
-      - GRAYLOG_PORT=${GRAYLOG_PORT:-12201}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY}
+      GRAYLOG_IP: ${GRAYLOG_IP:-}
+      GRAYLOG_PORT: ${GRAYLOG_PORT:-12201}
+      <<: *llm-env
     command: ["/app/.venv/bin/uvicorn", "uwazi_agent.drivers.rest.app:app", "--host", "0.0.0.0", "--port", "5054"]
     restart: unless-stopped
 
@@ -13,12 +34,13 @@ services:
     build: .
     network_mode: host
     environment:
-      - UWAZI_URL=${UWAZI_URL}
-      - OLLAMA_API_KEY=${OLLAMA_API_KEY}
+      UWAZI_URL: ${UWAZI_URL}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY}
       # Signs the session cookie. The browser's session id names the
       # server-side session (and its in-memory credentials), so this must be a
       # per-deployment secret — never a well-known default.
-      - ADMIN_WEB_STORAGE_SECRET=${ADMIN_WEB_STORAGE_SECRET}
+      ADMIN_WEB_STORAGE_SECRET: ${ADMIN_WEB_STORAGE_SECRET}
+      <<: *llm-env
     volumes:
       - admin_agent_data:/app/data
     command: ["/app/.venv/bin/python", "-m", "uwazi_admin_agent.drivers.web.app"]

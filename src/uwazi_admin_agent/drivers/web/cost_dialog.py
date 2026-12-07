@@ -8,8 +8,8 @@ one-off dialogs.
 
 What the dialog is careful to be honest about:
 
-- money is labelled an ESTIMATE (the prices are operator-configured
-  placeholders and the call count is a projection);
+- money is labelled an ESTIMATE (the prices come from the provider catalog — or
+  the operator's ``LLM_PRICE_*`` overrides — and the call count is a projection);
 - the request/token ceilings ARE the enforced limits — the note says so — and
   the operator can lower them here;
 - when pricing is unconfigured, request/token counts still render and the money
@@ -24,6 +24,7 @@ from nicegui import context, ui
 from pydantic import BaseModel, ConfigDict, Field
 
 from uwazi_admin_agent.configuration import (
+    LLM_ACTIVE_MODEL,
     LLM_PRICE_INPUT_PER_MTOK,
     LLM_PRICE_OUTPUT_PER_MTOK,
     PREDICTION_DEFAULT_MAX_COST,
@@ -69,13 +70,8 @@ class SpendEstimate(BaseModel):
 
 
 def _model_name() -> str:
-    """The configured model name (falls back to a placeholder when unreadable)."""
-    try:
-        from uwazi_agent.configuration import MODEL
-
-        return MODEL
-    except Exception:  # noqa: BLE001 — a missing/renamed constant must not break the dialog
-        return "(model not configured)"
+    """The active ``<provider>/<model>`` label the operator is pricing against."""
+    return LLM_ACTIVE_MODEL
 
 
 def _estimate_rows(estimate: SpendEstimate) -> list[tuple[str, str]]:

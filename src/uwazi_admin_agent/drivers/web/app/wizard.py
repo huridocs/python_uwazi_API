@@ -8,6 +8,7 @@ from typing import Any
 from nicegui import background_tasks, ui
 
 from uwazi_admin_agent.configuration import (
+    LLM_ACTIVE_MODEL,
     LLM_PRICE_INPUT_PER_MTOK,
     LLM_PRICE_OUTPUT_PER_MTOK,
     PREDICTION_DEFAULT_MAX_COST,
@@ -1210,13 +1211,8 @@ def _wizard_generate(state: dict[str, Any], dialog: Any) -> None:
 
 
 def _script_caps_model() -> str:
-    """The configured model name (falls back to a placeholder when unreadable)."""
-    try:
-        from uwazi_agent.configuration import MODEL
-
-        return MODEL
-    except Exception:  # noqa: BLE001 — a missing/renamed constant must not break the wizard
-        return "(model not configured)"
+    """The active ``<provider>/<model>`` label behind the script's LLM caps."""
+    return LLM_ACTIVE_MODEL
 
 
 def _wizard_budget(state: dict[str, Any]) -> LlmBudget:

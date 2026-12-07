@@ -117,7 +117,7 @@ class GenerateScriptUseCase:
         provider default so a long script + the ``GeneratedScript`` JSON
         wrapping + reasoning fits; without it pydantic-ai aborts the final emit
         with ``UnexpectedModelBehavior`` (intermittent — short scripts fit the
-        default). Scoped here rather than on the shared ``OllamaAdapter`` so
+        default). Scoped here rather than on the shared LLM adapter so
         only this package's generation is affected. Independent of
         ``UsageLimits(request_limit=...)`` (a request count, not tokens); both
         come from the operator-approved generation budget (the dollar cap

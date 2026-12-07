@@ -6,7 +6,7 @@ from uwazi_admin_agent.domain.prompt_understanding import PromptUnderstanding
 from uwazi_admin_agent.drivers.runtime import build_runtime
 from uwazi_admin_agent.use_cases.clarify_prompt_use_case import ClarifyPromptUseCase
 from uwazi_admin_agent.use_cases.compact_chat_use_case import CompactChatUseCase
-from uwazi_agent.adapters.llm.ollama_adapter import OllamaAdapter
+from uwazi_agent.adapters.llm.factory import build_llm
 
 
 async def clarify_prompt(
@@ -42,5 +42,5 @@ async def compact_chat(conversation: str) -> str:
     build the runtime (and does NOT log into the instance). Raises on LLM
     failure; the caller keeps the chat as it is.
     """
-    use_case = CompactChatUseCase(llm=OllamaAdapter())
+    use_case = CompactChatUseCase(llm=build_llm())
     return await use_case.execute(conversation)

@@ -5,8 +5,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from uwazi_agent.adapters.llm.ollama_adapter import OllamaAdapter
+from uwazi_agent.adapters.llm.factory import build_llm
 from uwazi_agent.adapters.uwazi_api.uwazi_api_adapter import UwaziApiAdapter
+from uwazi_agent.llm_catalog import active_model_name
 from uwazi_agent.logging_config import setup_logging
 from uwazi_agent.use_cases.run_agent_use_case import RunAgentUseCase
 from uwazi_api.domain.credentials import has_credentials
@@ -37,7 +38,7 @@ async def main() -> None:
     setup_logging(url=UWAZI_URL, user=UWAZI_USER)
 
     uwazi_api = UwaziApiAdapter(user=UWAZI_USER, password=UWAZI_PASSWORD, url=UWAZI_URL)
-    llm = OllamaAdapter()
+    llm = build_llm()
     use_case = RunAgentUseCase(
         llm=llm,
         thesauri_api=uwazi_api,
@@ -62,7 +63,7 @@ async def main() -> None:
 
         context = "\n\n".join(context_parts) if context_parts else ""
 
-        print("Sending task to OpenRouter via RunAgentUseCase...\n")
+        print(f"Sending task to {active_model_name(os.environ)} via RunAgentUseCase...\n")
         result = await use_case.execute(task_description=task, context=context)
 
         sys.stderr.flush()
