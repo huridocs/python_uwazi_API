@@ -22,6 +22,7 @@ from uwazi_admin_agent.domain.suggestion import (
     INFO_OP,
     MATCHED_OP,
     REVERT_RECREATES_OPS,
+    UPDATE_OPS,
     Suggestion,
     SuggestionFilter,
     SuggestionStatus,
@@ -55,6 +56,15 @@ def _reconciled_values(old: Any, suggestion: Suggestion, now_text: str | None) -
     if suggestion.op == MATCHED_OP:
         status = SuggestionStatus.APPLIED if old_status is SuggestionStatus.APPLIED else SuggestionStatus.PENDING
     elif str(old["op"]) == MATCHED_OP:
+        status = SuggestionStatus.PENDING
+    elif old_status is SuggestionStatus.APPLIED and suggestion.op in UPDATE_OPS:
+        # The refresh now sees a REAL change for a row this run already applied:
+        # the live value no longer holds what the run wrote (the operator undid
+        # it in Uwazi, or another run replaced it). The applied history is stale,
+        # so reopen the row — the sync has just refreshed its Current value and
+        # the operator must be able to review and run it again. When Uwazi still
+        # holds the written value the pass emits a MATCHED row, handled above,
+        # and the applied status stays as history.
         status = SuggestionStatus.PENDING
     discard_reason = old["discard_reason"] if status is SuggestionStatus.DISCARDED else None
     reviewed_at = old["reviewed_at"] if status is old_status else now_text

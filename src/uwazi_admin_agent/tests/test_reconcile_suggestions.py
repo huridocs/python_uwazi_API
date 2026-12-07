@@ -74,6 +74,53 @@ def test_reconcile_preserves_and_resets_exactly_the_agreed_statuses() -> None:
         store.close()
 
 
+def test_a_refresh_reopens_an_applied_row_whose_live_value_was_removed() -> None:
+    """The operator undid the write in Uwazi: the applied row must be runnable again.
+
+    The sync refreshes the row's Current value to empty, but an applied status
+    used to survive whenever the PROPOSAL text was unchanged — so the row stayed
+    "applied" and could not be selected and run again.
+    """
+    store = SqliteSuggestionStore(Path(":memory:"))
+    try:
+        store.add_suggestions([_suggestion("document_ref", "A/HRC/48/10", status=SuggestionStatus.APPLIED)])
+
+        summary = store.reconcile_suggestions(
+            "r",
+            [_suggestion("document_ref", "A/HRC/48/10", current_value=[])],
+        )
+
+        assert _statuses(store)["document_ref"] is SuggestionStatus.PENDING
+        assert summary.status_reset == 1
+    finally:
+        store.close()
+
+
+def test_a_refresh_keeps_an_applied_row_applied_when_uwazi_still_has_it() -> None:
+    """A still-present value keeps the applied history: the pass emits MATCHED."""
+    store = SqliteSuggestionStore(Path(":memory:"))
+    try:
+        store.add_suggestions([_suggestion("document_ref", "A/HRC/48/10", status=SuggestionStatus.APPLIED)])
+
+        store.reconcile_suggestions(
+            "r",
+            [
+                _suggestion(
+                    "document_ref",
+                    "A/HRC/48/10",
+                    op="matched",
+                    detail_key="document_ref",
+                    match=True,
+                    current_value=[{"value": "A/HRC/48/10"}],
+                )
+            ],
+        )
+
+        assert [row.status for row in _rows(store)] == [SuggestionStatus.APPLIED]
+    finally:
+        store.close()
+
+
 def test_a_stale_row_is_deleted_so_one_entity_keeps_one_row() -> None:
     """The reported bug: a re-plan left the old ``skipped`` row beside the proposal.
 
