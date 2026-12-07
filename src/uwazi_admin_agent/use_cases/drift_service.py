@@ -24,7 +24,7 @@ instance.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -55,6 +55,14 @@ from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
 
 # Probe page size: the fast check reads only the most recently edited entities.
 DRIFT_PROBE_LIMIT: int = 10
+
+# A write's ``editDate`` can trail the write by the search index's refresh
+# interval. A post-write baseline capture therefore FLOORS the written entities'
+# editDate at (capture time + this margin): the run's own write is then already
+# covered by the baseline, while a LATER edit by another run (minutes or days
+# away) still exceeds it. The margin only has to absorb clock skew between this
+# host and the Uwazi server.
+BASELINE_WRITE_FLOOR_MARGIN_MS: int = 5_000
 
 # A resolver from the run's template NAME to its id (or None when the template
 # is unknown/untemplated). Injected so the use case never reaches into the API
@@ -308,12 +316,19 @@ def sync_drift_baseline(
     drift_probe: DriftProbePort | None,
     template_id_resolver: TemplateIdResolver,
     run_id: str,
+    edit_date_floor_by_shared_id: Mapping[str, int] | None = None,
 ) -> int:
     """Record ``(sharedId, language) -> editDate`` for the run's template snapshot.
 
     Paged ``/api/v2/search`` per covered language, editDate + sharedId only.
     Returns the number of baseline rows written — 0 when a language's scan
     FAILED (a partial capture must not silently replace the existing baseline).
+
+    ``edit_date_floor_by_shared_id`` raises the recorded editDate for entities
+    the caller just wrote: the search index can still serve the PRE-write
+    editDate, and without the floor the very next check would report the run's
+    own write as drift. Other entities are recorded exactly as scanned, so a
+    later edit by another run still counts.
 
     A template larger than Uwazi's 10,000-hit search window gets a PARTIAL
     baseline of its most recently edited entities, with a ``limited check`` note
@@ -322,8 +337,7 @@ def sync_drift_baseline(
     task) failed with "no baseline was captured" forever. The scan is sorted by
     ``-editDate``, so any entity a human edits becomes recent and lands in the
     compared prefix; what the note honestly excludes is new/deleted detection
-    for entities older than the window. Called after generation and after each
-    apply, so the baseline never flags the run's own writes.
+    for entities older than the window.
     """
     if drift_probe is None:
         logger.warning("drift probe not wired — baseline not synced for {}", run_id)
@@ -353,6 +367,9 @@ def sync_drift_baseline(
                     )
                     scan_incomplete.append(language)
                 for shared_id, edit_date in scan.entries.items():
+                    floor = (edit_date_floor_by_shared_id or {}).get(shared_id)
+                    if floor is not None and (edit_date is None or edit_date < floor):
+                        edit_date = floor
                     rows.append(
                         DriftBaselineRow(
                             run_id=run_id,
@@ -679,10 +696,27 @@ def refresh_baseline_after_run(
     drift_probe: DriftProbePort | None,
     template_id_resolver: TemplateIdResolver,
     run_id: str,
+    written_shared_ids: Iterable[str] = (),
 ) -> None:
-    """After an apply: re-sync the baseline (best effort; never fail the apply)."""
+    """After an apply/revert: re-sync the baseline (best effort; never fail the write).
+
+    ``written_shared_ids`` are the entities the operation just wrote. Their
+    editDate is FLOORED at the capture time (+ a small skew margin) because the
+    search index can still serve the PRE-write editDate; without the floor the
+    next check reports the run's own write as drift once the index catches up.
+    Ids not written now are recorded exactly as scanned, so a later edit by
+    another run still counts as drift.
+    """
+    floor = int(datetime.now(timezone.utc).timestamp() * 1000) + BASELINE_WRITE_FLOOR_MARGIN_MS
+    floors = {shared_id: floor for shared_id in written_shared_ids}
     try:
-        sync_drift_baseline(store, drift_probe, template_id_resolver, run_id)
+        sync_drift_baseline(
+            store,
+            drift_probe,
+            template_id_resolver,
+            run_id,
+            edit_date_floor_by_shared_id=floors or None,
+        )
     except Exception as exc:  # noqa: BLE001 — the apply succeeded; drift bookkeeping must not fail it
         logger.warning("post-run baseline sync failed for {}: {}", run_id, exc)
         store.drift_mark_stale(run_id)

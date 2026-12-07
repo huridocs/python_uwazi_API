@@ -45,6 +45,9 @@ async def _run_revert_async(run_name: str) -> int:
     # Re-capture the drift baseline: the restore wrote Uwazi (and re-created the
     # deleted entities under fresh ids), so the review page's next drift check
     # must compare against the state this revert left, not the pre-revert one.
+    manifest = runtime.backup_store.load_manifest(run_name)
+    restored = set(manifest.reverted_shared_ids)
+    restored.update(entry.restored_shared_id for entry in manifest.deleted if entry.restored_shared_id)
     try:
         await asyncio.to_thread(
             drift_service.refresh_baseline_after_run,
@@ -52,6 +55,7 @@ async def _run_revert_async(run_name: str) -> int:
             runtime.drift_probe,
             _drift_template_resolver(runtime),
             run_name,
+            restored,
         )
     except Exception as exc:  # noqa: BLE001 — the restore landed; bookkeeping must not fail it
         logger.warning("post-revert drift baseline sync failed for {}: {}", run_name, exc)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from loguru import logger
@@ -61,14 +61,21 @@ def check_drift(
     )
 
 
-def refresh_baseline_after_run(url: str, run_id: str, user: str, password: str) -> None:
-    """After an apply: re-sync the baseline for the run's template (best effort)."""
+def refresh_baseline_after_run(
+    url: str,
+    run_id: str,
+    user: str,
+    password: str,
+    written_shared_ids: Iterable[str] = (),
+) -> None:
+    """After an apply/revert: re-sync the baseline for the run's template (best effort)."""
     runtime = build_runtime(user=user, password=password, url=url)
     drift_service.refresh_baseline_after_run(
         build_suggestion_store(url),
         runtime.drift_probe,
         _template_id_resolver(runtime),
         run_id,
+        written_shared_ids,
     )
 
 

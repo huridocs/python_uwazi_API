@@ -648,6 +648,16 @@ def test_compact_label_and_checked_time_read_as_one_sentence() -> None:
     assert label + checked == "Up to date with the Uwazi instance localhost:3000 · checked 15:11"
 
 
+def test_the_status_text_syncs_only_when_out_of_date() -> None:
+    """The label says "— Sync with Uwazi" when drifted; clicking it must sync."""
+    from uwazi_admin_agent.drivers.web.review_view import DRIFT_SYNC_HINT, drift_label_action
+
+    assert drift_label_action("drifted") == "sync"
+    for status in ("valid", "unknown", "checking", "syncing", "error"):
+        assert drift_label_action(status) == "check"
+    assert "sync" in DRIFT_SYNC_HINT.lower()
+
+
 def test_filter_from_controls_maps_date_ranges_to_epoch_bounds() -> None:
     from uwazi_admin_agent.domain.entity_dates import date_range_ms
 

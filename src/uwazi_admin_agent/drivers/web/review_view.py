@@ -957,6 +957,16 @@ DRIFT_SYNC_TOOLTIP: str = (
 # the check hidden behind a control the operator has to discover.
 DRIFT_CHECK_HINT: str = "Click to check Uwazi for changes now."
 
+# The same readout is a SYNC trigger when the table is out of date (its text
+# says "— Sync with Uwazi"): clicking it must rebuild the table, not run one
+# more check that toasts the same red verdict.
+DRIFT_SYNC_HINT: str = "Click the status to sync with Uwazi, or the dot to check again."
+
+
+def drift_label_action(status: str) -> str:
+    """What the status text's click does: ``sync`` when out of date, else ``check`` (pure)."""
+    return "sync" if status == "drifted" else "check"
+
 
 def drift_change_summary(counts: Mapping[str, int] | None) -> str:
     """The header's compact change counts, e.g. ``2 new, 1 modified`` (pure).
@@ -1194,6 +1204,7 @@ __all__ = [
     "drift_banner_text",
     "drift_compact_label",
     "drift_banner_time",
+    "drift_label_action",
     "drift_text_classes",
     "entity_is_discarded",
     "entity_row",

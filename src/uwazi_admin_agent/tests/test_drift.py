@@ -701,3 +701,40 @@ def test_a_sync_scan_sees_a_sibling_edit_to_a_planned_entity(tmp_path) -> None:
     )
 
     assert [entry.shared_id for entry in report.modified] == ["a"]
+
+
+def test_a_post_write_baseline_floors_a_stale_edit_date(tmp_path) -> None:
+    """The search index can still serve the PRE-write editDate; the floor keeps
+    the run's own write from reading as drift once the index catches up."""
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+
+    rows = drift_service.sync_drift_baseline(
+        store,
+        _SyncProbe(),  # scans editDate 100
+        lambda _name: "tpl-1",
+        "run-1",
+        edit_date_floor_by_shared_id={"a": 250},
+    )
+
+    assert rows == 1
+    assert store.drift_baseline("run-1")[0].edit_date == 250
+
+
+def test_refresh_baseline_floors_only_the_written_ids(tmp_path) -> None:
+    from uwazi_admin_agent.use_cases import drift_service
+
+    store = _store_with_rows(tmp_path, ("en",))
+    before = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    drift_service.refresh_baseline_after_run(
+        store,
+        _SyncProbe(),
+        lambda _name: "tpl-1",
+        "run-1",
+        written_shared_ids=("a",),
+    )
+
+    row = store.drift_baseline("run-1")[0]
+    assert row.edit_date is not None and row.edit_date >= before

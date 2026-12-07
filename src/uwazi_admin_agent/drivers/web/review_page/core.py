@@ -47,12 +47,14 @@ from uwazi_admin_agent.drivers.web.operations_view import (
 )
 from uwazi_admin_agent.drivers.web.review_view import (
     DRIFT_CHECK_HINT,
+    DRIFT_SYNC_HINT,
     DRIFT_SYNC_TOOLTIP,
     OP_LABELS,
     STATUS_COLORS,
     drift_banner_text,
     drift_banner_time,
     drift_compact_label,
+    drift_label_action,
     expanded_keys_for,
     expansion_mode,
     filter_from_controls,
@@ -226,13 +228,15 @@ def _apply_drift_state(
         self_text = drift_compact_label(key, stored.detail, counts, instance) + drift_banner_time(stored.checked_at)
         full_text = drift_banner_text(status=key, detail=stored.detail, counts=counts)
     label.text = self_text
+    state["_drift_key"] = key
     label.style(replace=f"color: {_DRIFT_TEXT_COLORS.get(key, 'var(--uw-ink-tertiary)')};")
     if dot is not None and not dot.is_deleted:
         dot.classes(replace="sync-dot" + (" sync-dot-pulse" if key in ("checking", "syncing") else ""))
         dot.style(f"background: {_DRIFT_DOT_COLORS.get(key, 'var(--uw-ink-muted)')};")
     tooltip = state.get("_drift_tooltip")
     if tooltip is not None and not tooltip.is_deleted:
-        tooltip.text = full_text + "\n" + DRIFT_CHECK_HINT
+        hint = DRIFT_SYNC_HINT if key == "drifted" else DRIFT_CHECK_HINT
+        tooltip.text = full_text + "\n" + hint
         tooltip.update()
 
 
@@ -1025,9 +1029,9 @@ def _drift_banner(state: dict[str, Any]) -> None:
 
     It renders the STORED verdict immediately and ALWAYS starts a fresh check:
     entering the page is the moment the operator needs to know whether the
-    list still matches Uwazi. Clicking the status/dot runs another check; the
-    always-visible sync icon beside it re-reads the table from Uwazi. Both
-    actions are disabled while the run is claimed.
+    list still matches Uwazi. The DOT runs another check; the status TEXT syncs
+    when the table is out of date (it says "— Sync with Uwazi") and re-checks
+    otherwise. Both actions are disabled while the run is claimed.
     """
     with ui.row().classes("items-center gap-2 no-wrap sync-status"):
         state["_drift_icon"] = ui.element("span").classes("sync-dot cursor-pointer")
@@ -1035,7 +1039,7 @@ def _drift_banner(state: dict[str, Any]) -> None:
         with state["_drift_label"]:
             state["_drift_tooltip"] = ui.tooltip("")
         state["_drift_icon"].on("click", lambda: _drift_check_clicked(state))
-        state["_drift_label"].on("click", lambda: _drift_check_clicked(state))
+        state["_drift_label"].on("click", lambda: _drift_label_clicked(state))
         state["_drift_sync_button"] = (
             ui.button(
                 icon="sync",
@@ -1059,6 +1063,19 @@ def _drift_banner(state: dict[str, Any]) -> None:
 def _drift_check_clicked(state: dict[str, Any]) -> None:
     """The status/dot click: run a fresh drift check (never writes Uwazi)."""
     background_tasks.create(_check_drift_now(state, notify=True, client=context.client))
+
+
+def _drift_label_clicked(state: dict[str, Any]) -> None:
+    """The status TEXT: sync when out of date, otherwise re-check.
+
+    The label itself reads "… — Sync with Uwazi" when the table is out of date,
+    so clicking it must sync; it used to run another check, which toasted the
+    same red verdict and never cleared it.
+    """
+    if drift_label_action(str(state.get("_drift_key") or "")) == "sync":
+        _sync_now_clicked(state)
+    else:
+        _drift_check_clicked(state)
 
 
 def _sync_now_clicked(state: dict[str, Any]) -> None:
@@ -2343,12 +2360,14 @@ async def _run_rows(
             # scan — the same reason the table refresh threads it. Bookkeeping
             # never turns a landed Run into a failure.
             try:
+                written_ids = {shared_id for shared_id, _language in pairs}
                 await asyncio.to_thread(
                     refresh_baseline_after_run,
                     state["instance_url"],
                     state["run_id"],
                     credentials.user,
                     credentials.password,
+                    written_ids,
                 )
             except Exception as exc:  # noqa: BLE001 — the writes landed; the baseline is best-effort
                 logger.warning("post-run baseline sync failed for {}: {}", state["run_id"], exc)
@@ -2464,6 +2483,7 @@ def _set_drift_error(state: dict[str, Any], text: str) -> None:
     if label is None or label.is_deleted:
         return
     label.text = "Could not check"
+    state["_drift_key"] = "error"
     label.style(replace="color: var(--uw-emphasis);")
     dot = state.get("_drift_icon")
     if dot is not None and not dot.is_deleted:

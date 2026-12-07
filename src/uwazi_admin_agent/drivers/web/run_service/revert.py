@@ -247,12 +247,19 @@ async def _refresh_baseline_after_revert(runtime: Any, url: str, run_id: str) ->
     Threaded: it is a paged ``/api/v2/search`` per language.
     """
     try:
+        # The restored ids carry the revert's own editDate: floor the baseline at
+        # the capture time so the search index lagging behind the restore cannot
+        # make the next check blame the operator's own revert.
+        manifest = runtime.backup_store.load_manifest(run_id)
+        restored = set(manifest.reverted_shared_ids)
+        restored.update(entry.restored_shared_id for entry in manifest.deleted if entry.restored_shared_id)
         await asyncio.to_thread(
             drift_service.refresh_baseline_after_run,
             build_suggestion_store(url),
             runtime.drift_probe,
             _template_id_resolver(runtime),
             run_id,
+            restored,
         )
     except Exception as exc:  # noqa: BLE001 — the restore landed; bookkeeping must not fail it
         logger.warning("post-revert drift baseline sync failed for {}: {}", run_id, exc)
