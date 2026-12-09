@@ -25,16 +25,16 @@ from .scope import full_mode_usage_error
 def filter_entities_by_date_scope(entities: list[AgentEntity], scope: EntityDateScope | None) -> list[AgentEntity]:
     """Discovery entities inside the run's date windows (pure; order preserved).
 
-    The wizard's Date added / Date modified filter is a RUN-level bound, not an
-    argument the generated script can forget: every DISCOVERY read is filtered
-    here so ``query_entities``/``query_entities_full``/``for_each_entity`` see
-    the same task population. Explicit ``by_ids`` lookups are deliberately NOT
-    filtered — they name an entity rather than discover a set, and a reference
-    catalog may legitimately sit outside the task window.
+    The wizard's Date created filter is a RUN-level bound, not an argument the
+    generated script can forget: every DISCOVERY read is filtered here so
+    ``query_entities``/``query_entities_full``/``for_each_entity`` see the same
+    task population. Explicit ``by_ids`` lookups are deliberately NOT filtered —
+    they name an entity rather than discover a set, and a reference catalog may
+    legitimately sit outside the task window.
     """
     if scope is None or not scope.has_bounds():
         return entities
-    return [entity for entity in entities if scope.matches(entity.creation_date, entity.edit_date)]
+    return [entity for entity in entities if scope.matches(entity.creation_date)]
 
 
 def filter_search_result_by_date_scope(

@@ -137,8 +137,7 @@ def test_cli_model_refs() -> None:
     assert cli_model_id(PROVIDERS["ollama"], "some-model:cloud") == "some-model"
     assert cli_model_id(PROVIDERS["opencode"], "deepseek-v4.1-flash") == "deepseek-v4.1-flash"
     assert (
-        cli_model_ref(PROVIDERS["ollama"], "deepseek-v4.1-flash:1017-cloud")
-        == "ollama-cloud/deepseek-v4.1-flash:1017-cloud"
+        cli_model_ref(PROVIDERS["ollama"], "deepseek-v4.1-flash:1017-cloud") == "ollama-cloud/deepseek-v4.1-flash:1017-cloud"
     )
     assert cli_model_ref(PROVIDERS["opencode"], "deepseek-v4.1-flash") == "opencode/deepseek-v4.1-flash"
     assert cli_model_ref(PROVIDERS["openrouter"], "vendor/model") == "openrouter/vendor/model"

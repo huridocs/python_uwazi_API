@@ -321,15 +321,10 @@ def test_the_date_scope_skips_out_of_window_entities_before_the_handler() -> Non
     """The wizard's window is a run-level bound: the handler never sees an out-of-scope entity."""
     entities = _entities(4)
     entities[0].update({"creation_date": "2024-02-01", "edit_date": "2024-03-01"})
-    entities[1].update({"creation_date": "2024-02-01", "edit_date": "2023-03-01"})  # modified too early
-    entities[2].update({"creation_date": "2022-02-01", "edit_date": "2024-03-01"})  # added too early
+    entities[1].update({"creation_date": "2023-02-01", "edit_date": "2024-03-01"})  # created too early
+    entities[2].update({"creation_date": "2022-02-01", "edit_date": "2024-03-01"})  # created too early
     entities[3].update({"creation_date": "2024-02-01", "edit_date": "2024-03-01"})
-    scope = EntityDateScope(
-        created_from="2024-01-01",
-        created_to="2024-12-31",
-        modified_from="2024-01-01",
-        modified_to="2024-12-31",
-    )
+    scope = EntityDateScope(created_from="2024-01-01", created_to="2024-12-31")
 
     helper, _api, recorder, loop = _build(entities, entity_dates=scope)
     seen: list[str] = []

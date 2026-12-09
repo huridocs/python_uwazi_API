@@ -104,14 +104,14 @@ def _run_selector(entity_api: EntityApiPort, code: str) -> Any:
 
 
 def _entity_in_scope(entity: Any, scope: EntityDateScope | None) -> bool:
-    """Whether one entity is inside the run's date windows (pure)."""
+    """Whether one entity was created inside the run's date window (pure)."""
     if scope is None:
         return True
     if isinstance(entity, dict):
-        creation, edit = entity.get("creation_date"), entity.get("edit_date")
+        creation = entity.get("creation_date")
     else:
-        creation, edit = getattr(entity, "creation_date", None), getattr(entity, "edit_date", None)
-    return scope.matches(creation, edit)
+        creation = getattr(entity, "creation_date", None)
+    return scope.matches(creation)
 
 
 def _selected(
@@ -124,7 +124,7 @@ def _selected(
 ) -> tuple[list[str], dict[str, Any]]:
     """Keep the selected entities that carry a measurable value (pure).
 
-    Entities outside the task's Date added / Date modified window are not part
+    Entities outside the task's Date created window are not part
     of its population, so they cannot be scored: the test set is drawn from the
     same entities the generated task will process.
     """

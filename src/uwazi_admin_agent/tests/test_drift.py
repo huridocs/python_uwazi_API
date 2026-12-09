@@ -165,9 +165,7 @@ def test_banner_texts() -> None:
     )
     assert drift_banner_text(status=DriftStatus.ERROR.value, detail="boom") == "Could not check Uwazi for changes — boom"
     # checking wins over any verdict
-    assert drift_banner_text(status=DriftStatus.VALID.value, detail=None, checking=True) == (
-        "Checking Uwazi for changes…"
-    )
+    assert drift_banner_text(status=DriftStatus.VALID.value, detail=None, checking=True) == ("Checking Uwazi for changes…")
     # the banner color map covers every verdict
     assert DRIFT_STATUS_COLORS[DriftStatus.DRIFTED.value] == "red"
     # the OUT OF DATE message itself is red, not just its icon

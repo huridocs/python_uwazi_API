@@ -11,7 +11,6 @@ from .guided_task import (
     GOAL_CUSTOM,
     GOAL_FILL,
     OUTPUT_SPECIFIC,
-    SCOPE_FILTER,
     SOURCE_METADATA,
     SPECIFIC_INPUT_LANGUAGE_MODES,
     GuidedAnswers,
@@ -26,7 +25,6 @@ FILL_RULES_QUESTION = "fill_rules"
 FALLBACK_MODE_QUESTION = "fallback_mode"
 FALLBACK_VALUE_QUESTION = "fallback_value"
 SCOPE_QUESTION = "scope"
-SCOPE_FILTER_QUESTION = "scope_filter"
 SOURCES_QUESTION = "sources"
 METADATA_PROPERTIES_QUESTION = "metadata_properties"
 DOCUMENT_GUIDANCE_QUESTION = "document_guidance"
@@ -90,8 +88,6 @@ def _create_questions(answers: GuidedAnswers) -> list[str]:
             questions.append(CREATE_SOURCE_PROPERTIES_QUESTION)
         questions.append(CREATE_TARGET_PROPERTIES_QUESTION)
         questions.append(SCOPE_QUESTION)
-        if answers.entity_scope == SCOPE_FILTER:
-            questions.append(SCOPE_FILTER_QUESTION)
         questions.append(INPUT_LANGUAGE_MODE_QUESTION)
         if answers.input_language_mode in SPECIFIC_INPUT_LANGUAGE_MODES:
             questions.append(INPUT_LANGUAGES_QUESTION)
@@ -112,16 +108,12 @@ def guided_question_ids(answers: GuidedAnswers) -> tuple[str, ...]:
         questions = _fill_questions(answers)
 
     if answers.goal == GOAL_CUSTOM:
-        if answers.entity_scope == SCOPE_FILTER:
-            questions.append(SCOPE_FILTER_QUESTION)
         questions.append(SOURCES_QUESTION)
         if SOURCE_METADATA in answers.sources:
             questions.append(METADATA_PROPERTIES_QUESTION)
         _append_language_questions(questions, answers)
     elif answers.goal == GOAL_FILL:
         questions.append(SCOPE_QUESTION)
-        if answers.entity_scope == SCOPE_FILTER:
-            questions.append(SCOPE_FILTER_QUESTION)
         questions.append(SOURCES_QUESTION)
         if SOURCE_METADATA in answers.sources:
             questions.append(METADATA_PROPERTIES_QUESTION)
@@ -166,8 +158,6 @@ def question_error(question: str, answers: GuidedAnswers) -> str | None:
             return "Describe the rules or formatting for the generated value."
     if question == FALLBACK_VALUE_QUESTION and not answers.fallback_value.strip():
         return "Enter the fallback value to suggest."
-    if question == SCOPE_FILTER_QUESTION and not answers.scope_filter.strip():
-        return "Describe the filter or condition."
     if question == SOURCES_QUESTION and not answers.sources:
         return "Choose at least one input source."
     if question == METADATA_PROPERTIES_QUESTION and not answers.metadata_properties:

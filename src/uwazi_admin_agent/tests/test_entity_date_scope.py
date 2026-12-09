@@ -1,6 +1,6 @@
 """The wizard's entity-date scope: discovery filtering and task wiring (pure).
 
-The operator asked for a Date added / Date modified filter while creating a task.
+The operator asked for a Date created filter while creating a task.
 It is TASK SCOPING, not a review-table filter: these tests pin that the scope
 filters discovery results, narrows the test set, reaches the generation prompt,
 and stays empty when the operator picks no dates.
@@ -45,9 +45,9 @@ def test_discovery_entities_outside_the_window_are_dropped_in_order() -> None:
 
 def test_search_result_summary_and_examples_are_re_derived_from_the_window() -> None:
     """A script reading summary.count/shared_ids must not see out-of-window entities."""
-    scope = EntityDateScope(modified_from="2024-06-01", modified_to="2024-06-30")
-    keep = _entity("keep", "2024-01-01", "2024-06-10")
-    drop = _entity("drop", "2024-01-01", "2024-05-10")
+    scope = EntityDateScope(created_from="2024-06-01", created_to="2024-06-30")
+    keep = _entity("keep", "2024-06-10", "2024-01-01")
+    drop = _entity("drop", "2024-05-10", "2024-01-01")
     result = AgentEntitySearchResult(
         summary=AgentEntitySummary(
             count=2,
@@ -97,19 +97,12 @@ def test_the_test_set_is_drawn_from_the_same_window() -> None:
 
 
 def test_the_wizard_builds_the_scope_from_its_controls() -> None:
-    state = {
-        "date_added": {"from": "2024-01-01", "to": "2024-12-31"},
-        "date_modified": {"from": "2024-06-01"},
-    }
+    state = {"date_added": {"from": "2024-01-01", "to": "2024-12-31"}}
 
     scope = wizard._wizard_date_scope(state)
 
-    assert scope == EntityDateScope(
-        created_from="2024-01-01",
-        created_to="2024-12-31",
-        modified_from="2024-06-01",
-    )
-    assert wizard._wizard_date_scope({"date_added": None, "date_modified": None}) is None
+    assert scope == EntityDateScope(created_from="2024-01-01", created_to="2024-12-31")
+    assert wizard._wizard_date_scope({"date_added": None}) is None
 
 
 def test_the_generation_prompt_carries_and_replaces_the_date_scope() -> None:
@@ -121,7 +114,7 @@ def test_the_generation_prompt_carries_and_replaces_the_date_scope() -> None:
 
     wizard._refresh_generate_prompt(state)
     assert "### Entity Date Scope" in state["final_prompt"]
-    assert "Date added:** 2024-01-01 → 2024-12-31" in state["final_prompt"]
+    assert "Date created:** 2024-01-01 → 2024-12-31" in state["final_prompt"]
 
     state["date_added"] = {"from": "2025-01-01", "to": "2025-12-31"}
     wizard._refresh_generate_prompt(state)

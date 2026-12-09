@@ -19,8 +19,6 @@ def _scope(**overrides: str | None) -> EntityDateScope:
     values: dict[str, str | None] = {
         "created_from": "2024-01-01",
         "created_to": "2024-12-31",
-        "modified_from": None,
-        "modified_to": None,
     }
     values.update(overrides)
     return EntityDateScope(**values)
@@ -95,44 +93,39 @@ def test_date_range_label_reads_like_the_filter_button() -> None:
 # --- the wizard's task-scoping window --------------------------------------
 
 
-def test_a_scope_is_built_from_the_wizard_selections() -> None:
-    scope = EntityDateScope.from_selection(
-        {"from": "2024-01-01", "to": "2024-12-31"},
-        {"to": "2025-06-30"},
-    )
+def test_a_scope_is_built_from_the_wizard_selection() -> None:
+    scope = EntityDateScope.from_selection({"from": "2024-01-01", "to": "2024-12-31"})
 
     assert scope is not None
     assert (scope.created_from, scope.created_to) == ("2024-01-01", "2024-12-31")
-    assert (scope.modified_from, scope.modified_to) == (None, "2025-06-30")
-    assert EntityDateScope.from_selection(None, {}) is None
+    assert EntityDateScope.from_selection(None) is None
+    assert EntityDateScope.from_selection({}) is None
 
 
-def test_a_scope_matches_inclusive_days_and_combines_dimensions() -> None:
-    scope = _scope(modified_from="2024-06-01", modified_to="2024-06-30")
+def test_a_scope_matches_inclusive_created_days() -> None:
+    scope = _scope()
 
-    assert scope.matches("2024-01-01", "2024-06-01") is True
-    assert scope.matches("2024-12-31T23:59:59Z", "2024-06-30T23:59:59Z") is True
-    assert scope.matches("2023-12-31", "2024-06-15") is False  # added too early
-    assert scope.matches("2025-01-01", "2024-06-15") is False  # added too late
-    assert scope.matches("2024-06-15", "2024-05-31") is False  # modified too early
-    assert scope.matches("2024-06-15", "2024-07-01") is False  # modified too late
+    assert scope.matches("2024-01-01") is True
+    assert scope.matches("2024-12-31T23:59:59Z") is True
+    assert scope.matches("2023-12-31") is False  # created too early
+    assert scope.matches("2025-01-01") is False  # created too late
 
 
 def test_a_scope_leaves_an_omitted_bound_open() -> None:
     from_scope = _scope(created_to=None)
     until_scope = _scope(created_from=None, created_to="2024-12-31")
 
-    assert from_scope.matches("2099-01-01", None) is True
-    assert until_scope.matches("1900-01-01", None) is True
-    # An unconstrained dimension accepts an unknown date; a constrained one does not.
-    assert _scope().matches(None, None) is False
-    assert _scope().matches("2024-05-01", "2024-05-01") is True
+    assert from_scope.matches("2099-01-01") is True
+    assert until_scope.matches("1900-01-01") is True
+    # An unconstrained window accepts an unknown date; a constrained one does not.
+    assert _scope().matches(None) is False
+    assert _scope().matches("2024-05-01") is True
 
 
 def test_the_scope_describes_itself_for_the_generate_screen() -> None:
-    scope = _scope(modified_from="2024-06-01", modified_to=None)
+    scope = _scope()
 
-    assert scope.summary_label() == "added 2024-01-01 → 2024-12-31 · modified from 2024-06-01"
+    assert scope.summary_label() == "added 2024-01-01 → 2024-12-31"
 
 
 def test_the_scope_appends_to_a_prompt_and_replaces_an_old_block() -> None:
@@ -141,7 +134,7 @@ def test_the_scope_appends_to_a_prompt_and_replaces_an_old_block() -> None:
     prompt = append_entity_date_scope("### Task Goal\n- Fill a value.", scope)
     assert "### Task Goal\n- Fill a value." in prompt
     assert DATE_SCOPE_HEADING in prompt
-    assert "Date added:** 2024-01-01 → 2024-12-31" in prompt
+    assert "Date created:** 2024-01-01 → 2024-12-31" in prompt
     assert "UTC days, inclusive" in prompt
 
     replaced = append_entity_date_scope(prompt, _scope(created_from="2025-01-01", created_to="2025-12-31"))

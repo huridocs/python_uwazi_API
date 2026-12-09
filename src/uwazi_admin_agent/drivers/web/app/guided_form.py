@@ -33,7 +33,6 @@ from uwazi_admin_agent.domain.guided_flow import (
     OUTPUT_LANGUAGE_MODE_QUESTION,
     OUTPUT_LANGUAGES_QUESTION,
     REVIEW_QUESTION,
-    SCOPE_FILTER_QUESTION,
     SCOPE_QUESTION,
     SOURCE_TEMPLATES_QUESTION,
     SOURCES_QUESTION,
@@ -82,6 +81,8 @@ from uwazi_admin_agent.domain.guided_task import (
 from uwazi_admin_agent.drivers.web.run_service.wizard_schema import load_wizard_schema
 from uwazi_admin_agent.drivers.web.session import credentials_for_instance, page_instance_url
 
+from .date_fields import build_date_field
+
 _QUESTION_TITLES = {
     TEMPLATE_QUESTION: "Which templates should be analyzed?",
     CUSTOM_DESCRIPTION_QUESTION: "What should the task do?",
@@ -89,7 +90,6 @@ _QUESTION_TITLES = {
     FALLBACK_MODE_QUESTION: "What if no value clearly applies?",
     FALLBACK_VALUE_QUESTION: "What fallback value should be suggested?",
     SCOPE_QUESTION: "Which entities should be included?",
-    SCOPE_FILTER_QUESTION: "What filter or condition selects the entities?",
     SOURCES_QUESTION: "Which information should be used as input?",
     METADATA_PROPERTIES_QUESTION: "Which metadata properties should be read?",
     INPUT_LANGUAGE_MODE_QUESTION: "Which language should the input document or metadata be read in?",
@@ -306,8 +306,6 @@ def _render_question(state: dict[str, Any]) -> None:
         if answers.goal == GOAL_CREATE:
             if current == TEMPLATE_QUESTION:
                 title = "Which template should the new entities use?"
-            elif current == SCOPE_FILTER_QUESTION:
-                title = "What filter or condition selects the source entities?"
         with ui.row().classes("w-full items-center no-wrap"):
             ui.label(title).classes("uw-question-title")
             # The template/property questions read the instance's LIVE schema
@@ -337,7 +335,6 @@ def _render_question(state: dict[str, Any]) -> None:
 _AUTO_ADVANCE_QUESTIONS = frozenset(
     {
         FALLBACK_MODE_QUESTION,
-        SCOPE_QUESTION,
         INPUT_LANGUAGE_MODE_QUESTION,
         OUTPUT_LANGUAGE_MODE_QUESTION,
         CREATE_SOURCE_QUESTION,
@@ -436,14 +433,31 @@ def _render_question_control(state: dict[str, Any], question: str, answers: Guid
     elif question == FALLBACK_VALUE_QUESTION:
         _input(state, "fallback_value", answers.fallback_value, "Fallback value")
     elif question == SCOPE_QUESTION:
+        # ONE screen with two independent sections: a created-date window and
+        # the entity-selection options. Their combination is the task scope.
+        ui.label("Date created").classes("text-subtitle1")
+        ui.label("Keep only entities created in Uwazi inside this period. Leave the window empty to keep it open.").classes(
+            "text-body2 text-grey-7 q-mb-sm"
+        )
+        build_date_field(state, "date_added", "Created in Uwazi")
+        ui.label("Entity selection").classes("text-subtitle1 q-mt-lg")
         # A create task scopes SOURCE entities: "target property empty" is meaningless there.
         scopes = (SCOPE_ALL, SCOPE_FILTER) if answers.goal == GOAL_CREATE else SCOPES
         labels = dict(SCOPE_LABELS)
         if answers.goal == GOAL_CREATE:
             labels[SCOPE_ALL] = "All entities in the selected source template(s)"
-        _radio(state, {scope: labels[scope] for scope in scopes}, answers.entity_scope, on_change=lambda: _next(state))
-    elif question == SCOPE_FILTER_QUESTION:
-        _input(state, "scope_filter", answers.scope_filter, "Filter or condition")
+
+        def _toggle_filter() -> None:
+            area = state.get("_guided_scope_filter_area")
+            if area is not None and not area.is_deleted:
+                area.set_visibility(state.get("_guided_radio_value") == SCOPE_FILTER)
+
+        _radio(state, {scope: labels[scope] for scope in scopes}, answers.entity_scope, on_change=_toggle_filter)
+        filter_area = ui.column().classes("w-full q-mt-sm")
+        state["_guided_scope_filter_area"] = filter_area
+        with filter_area:
+            _input(state, "scope_filter", answers.scope_filter, "Filter or condition")
+        _toggle_filter()
     elif question == SOURCES_QUESTION:
         state["_guided_draft_sources"] = set(answers.sources)
         ui.label("Choose all that apply.").classes("text-body2 text-grey-7 q-mb-sm")
@@ -652,10 +666,12 @@ def _commit_current(state: dict[str, Any]) -> GuidedAnswers:
         updates["sources"] = sources
         if SOURCE_METADATA not in sources:
             updates["metadata_properties"] = ()
+    elif question == SCOPE_QUESTION:
+        updates["entity_scope"] = str(state.get("_guided_radio_value") or answers.entity_scope)
+        updates["scope_filter"] = str(state.get("_guided_draft_text", "")).strip()
     elif question in _AUTO_ADVANCE_QUESTIONS:
         field = {
             FALLBACK_MODE_QUESTION: "fallback_mode",
-            SCOPE_QUESTION: "entity_scope",
             INPUT_LANGUAGE_MODE_QUESTION: "input_language_mode",
             OUTPUT_LANGUAGE_MODE_QUESTION: "output_language_mode",
             CREATE_SOURCE_QUESTION: "create_source",
@@ -681,7 +697,6 @@ def _commit_current(state: dict[str, Any]) -> GuidedAnswers:
     elif question in {
         CUSTOM_DESCRIPTION_QUESTION,
         FALLBACK_VALUE_QUESTION,
-        SCOPE_FILTER_QUESTION,
         CREATE_COUNT_QUESTION,
         CREATE_INSTRUCTIONS_QUESTION,
     }:

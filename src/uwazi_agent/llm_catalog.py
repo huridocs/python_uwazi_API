@@ -126,9 +126,7 @@ def resolve_model(spec: ProviderSpec, env: Mapping[str, str]) -> str:
     """The model id for ``spec`` (``LLM_MODEL`` first, then the provider's var)."""
     model = _first(env.get("LLM_MODEL"), env.get(spec.model_env), spec.default_model)
     if not model:
-        raise RuntimeError(
-            f"LLM_PROVIDER={spec.name} needs a model: set LLM_MODEL or {spec.model_env}."
-        )
+        raise RuntimeError(f"LLM_PROVIDER={spec.name} needs a model: set LLM_MODEL or {spec.model_env}.")
     return model
 
 
@@ -141,9 +139,7 @@ def require_api_key(spec: ProviderSpec, env: Mapping[str, str]) -> str:
     """The provider's API key, raising with the exact variable name when missing."""
     key = _first(env.get(spec.api_key_env))
     if not key:
-        raise RuntimeError(
-            f"{spec.api_key_env} must be set when LLM_PROVIDER={spec.name}."
-        )
+        raise RuntimeError(f"{spec.api_key_env} must be set when LLM_PROVIDER={spec.name}.")
     return key
 
 

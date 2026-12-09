@@ -106,7 +106,7 @@ class ValidationEvaluationUseCase:
         # hydration keeps the Mongo id, which is how a validation row read
         # ``5bfbb1a0…`` in the Template column after a sync.
         self._template_labels = template_labels
-        # The task's Date added / Date modified scope: the scoring pass is the
+        # The task's Date created scope: the scoring pass is the
         # same script over the same population, so it must see the same filter.
         self._entity_dates = entity_dates
         #: The reviewable rows the last evaluation produced (None until one runs).

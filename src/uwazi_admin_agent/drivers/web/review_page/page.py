@@ -316,11 +316,10 @@ def _build_page(run_id: str) -> None:
         "property": "",
         "language": "",
         "text": "",
-        # The entity-date filters (Uwazi creationDate/editDate): None = no
+        # The entity-created filter (Uwazi creationDate): None = no
         # constraint, else {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"} (either
         # bound may be absent; a single day is an inclusive one-day range).
         "date_added": None,
-        "date_modified": None,
         # The filter row is visible when the page opens; the free-text search
         # stays behind the settings menu (the dropdowns are the normal way to
         # narrow a run, a text scan is an occasional tool).
@@ -558,9 +557,7 @@ def _filter_bar(state: dict[str, Any]) -> None:
         state["run_id"],
         filter_from_controls(limit=100000),
     )
-    show_property = filter_has_choices(
-        property_filter_options(state["_labels"], overall_counts.get("property", {}), "")
-    )
+    show_property = filter_has_choices(property_filter_options(state["_labels"], overall_counts.get("property", {}), ""))
     show_language = filter_has_choices(language_filter_options(overall_counts.get("language", {}), ""))
     if not show_property:
         state["property"] = ""
@@ -636,8 +633,7 @@ def _filter_bar(state: dict[str, Any]) -> None:
             )
             status_placeholder = ui.label("Any status").classes("filter-placeholder")
             status_placeholder.bind_visibility_from(state["_status_select"], "value", backward=lambda v: not v)
-        _date_filter(state, "date_added", "Date added")
-        _date_filter(state, "date_modified", "Date modified")
+        _date_filter(state, "date_added", "Created in Uwazi")
         with ui.row().classes("items-center gap-3 no-wrap ml-auto"):
             ui.button("Reset", on_click=lambda: _reset_filters(state)).props("flat dense no-caps").classes("reset-link")
             _expand_all_button(state)
@@ -647,9 +643,9 @@ def _filter_bar(state: dict[str, Any]) -> None:
 def _date_filter(state: dict[str, Any], key: str, caption: str) -> None:
     """One entity-date filter: a button showing the range and a calendar menu.
 
-    The two supported dimensions are Uwazi's own ``creationDate`` ("Date added")
-    and ``editDate`` ("Date modified"). The picker is a RANGE calendar: one
-    click selects a specific day, two clicks a span, and a bound can be omitted
+    The supported dimension is Uwazi's own ``creationDate`` ("Created in
+    Uwazi"). The picker is a RANGE calendar: one click selects a specific day,
+    two clicks a span, and a bound can be omitted
     (a one-ended range). The button always states the active range so a filtered
     table is never mistaken for the whole run.
     """
@@ -764,7 +760,6 @@ def _reset_filters(state: dict[str, Any]) -> None:
             "language": "",
             "text": "",
             "date_added": None,
-            "date_modified": None,
             "offset": 0,
         }
     )
@@ -783,13 +778,12 @@ def _reset_filters(state: dict[str, Any]) -> None:
         text_input = state.get("_text_input")
         if text_input is not None and not text_input.is_deleted:
             text_input.value = ""
-        for key in ("date_added", "date_modified"):
-            picker = state.get(f"_{key}_picker")
-            if picker is not None and not picker.is_deleted:
-                picker.value = None
-            button = state.get(f"_{key}_button")
-            if button is not None and not button.is_deleted:
-                button.text = date_range_label(None)
+        picker = state.get("_date_added_picker")
+        if picker is not None and not picker.is_deleted:
+            picker.value = None
+        button = state.get("_date_added_button")
+        if button is not None and not button.is_deleted:
+            button.text = date_range_label(None)
     finally:
         state["_suppress_filter_events"] = False
     _reset_global_selection(state)

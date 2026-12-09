@@ -617,14 +617,15 @@ def test_drift_compact_label_names_the_instance_it_is_about() -> None:
     """Two open windows on two instances look alike; a VALID verdict says which."""
     from uwazi_admin_agent.drivers.web.review_view import drift_compact_label
 
-    assert drift_compact_label("valid", instance="upr-info.org") == (
-        "Up to date with the Uwazi instance upr-info.org"
+    assert drift_compact_label("valid", instance="upr-info.org") == ("Up to date with the Uwazi instance upr-info.org")
+    assert (
+        drift_compact_label(
+            "valid",
+            "limited check: compared the 10,000 most recently edited entities",
+            instance="upr-info.org",
+        )
+        == "Up to date with the Uwazi instance upr-info.org (limited)"
     )
-    assert drift_compact_label(
-        "valid",
-        "limited check: compared the 10,000 most recently edited entities",
-        instance="upr-info.org",
-    ) == "Up to date with the Uwazi instance upr-info.org (limited)"
     # The instance qualifies ONLY the valid verdict; the others keep their label.
     assert drift_compact_label("error", "no baseline", instance="upr-info.org") == "Could not check"
     assert drift_compact_label("valid", instance="") == "Up to date"

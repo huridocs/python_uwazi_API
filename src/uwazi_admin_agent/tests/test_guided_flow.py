@@ -61,7 +61,8 @@ def test_conditional_follow_ups_appear_only_for_answers_that_need_them() -> None
     )
     questions = guided_question_ids(answers)
     assert questions.index("fallback_value") == questions.index("fallback_mode") + 1
-    assert questions.index("scope_filter") == questions.index("scope") + 1
+    # The created-date window and the filter input live on the ONE scope screen.
+    assert "scope_filter" not in questions
     assert questions.index("metadata_properties") == questions.index("sources") + 1
     assert questions.index("input_languages") == questions.index("input_language_mode") + 1
     # A multiselect target stores ONE shared value (no language row), so no

@@ -48,4 +48,15 @@ def assert_safe_bind(host: str, public_url: str, storage_secret: str | None) -> 
         )
 
 
-__all__ = ["assert_safe_bind", "is_loopback_host"]
+def cookie_https_only(public_url: str) -> bool:
+    """True when the session cookie must carry ``Secure``: the public URL is https.
+
+    The app never terminates TLS itself (a reverse proxy does), so the declared
+    public URL is the only signal that the browser speaks HTTPS. On a plain
+    HTTP development bind it stays False: a ``Secure`` cookie is never sent
+    back, so every request would start a new session and login would not stick.
+    """
+    return public_url.strip().lower().startswith("https://")
+
+
+__all__ = ["assert_safe_bind", "cookie_https_only", "is_loopback_host"]

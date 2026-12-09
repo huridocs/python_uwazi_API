@@ -332,7 +332,7 @@ result = "ok"
 
 
 def test_prediction_pass_respects_the_entity_date_scope(store: SqliteSuggestionStore) -> None:
-    """The wizard's Date added / Date modified window bounds the review table itself."""
+    """The wizard's Date created window bounds the review table itself."""
     from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 
     entities = [

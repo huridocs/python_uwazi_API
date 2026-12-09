@@ -154,9 +154,7 @@ DUMMY_LANGUAGE: str = "en"
 # (``LLM_PROVIDER``) applies, and any other model stays UNPRICED (0.0) unless the
 # operator sets ``LLM_PRICE_*`` — pricing one model at another's rate would make
 # the dollar cap silently wrong. ``LLM_PRICE_*`` always overrides.
-LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK = resolve_prices(
-    _LLM_PROVIDER, _LLM_MODEL, os.environ
-)
+LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK = resolve_prices(_LLM_PROVIDER, _LLM_MODEL, os.environ)
 
 # Entities per ``llm_map`` call: the batch size the helper splits its input list
 # into, so one LLM request covers many entities (and the request cap is spent

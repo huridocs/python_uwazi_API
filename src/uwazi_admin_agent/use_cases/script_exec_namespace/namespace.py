@@ -166,7 +166,7 @@ def build_real_exec_namespace(
     - ``TARGET_SHARED_ID`` (the apply script's contract): when a sharedId string
       is given every discovery helper is post-filtered to that ONE entity (the
       apply path); ``None`` binds ``TARGET_SHARED_ID = None`` (create mode).
-    - ``entity_dates``: the run's Date added / Date modified scope. The
+    - ``entity_dates``: the run's Date created scope. The
       discovery helpers post-filter their entities and ``for_each_entity`` skips
       out-of-window entities before the handler runs; explicit ``by_ids`` reads
       stay untouched (a named lookup is not discovery).
@@ -293,7 +293,7 @@ def build_dry_run_namespace(
       untouched — an explicit-id lookup is not discovery, and a reference
       catalog must stay complete. ``evaluation_templates`` names those target
       templates; empty means "every template is a target".
-    - ``entity_dates``: the run's wizard Date added / Date modified scope,
+    - ``entity_dates``: the run's wizard Date created scope,
       enforced on discovery exactly as in production.
     """
     controller = throttle if throttle is not None else ThrottleController()

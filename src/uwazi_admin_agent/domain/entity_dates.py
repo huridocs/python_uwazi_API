@@ -154,13 +154,11 @@ def _range_days(value: Mapping[str, Any] | str | None) -> tuple[str | None, str 
 
 
 class EntityDateScope(BaseModel):
-    """The wizard's entity-date window, persisted for every planning pass.
+    """The wizard's entity-created window, persisted for every planning pass.
 
-    Two independent dimensions, combined with AND: an entity must have been
-    ADDED inside the Date-added window (and MODIFIED inside the Date-modified
-    window) to be processed. Either bound may be missing, which leaves that side
-    open. Days are UTC calendar days and inclusive on both ends, matching the
-    review table's date filters.
+    An entity must have been CREATED inside the window to be processed. Either
+    bound may be missing, which leaves that side open. Days are UTC calendar days
+    and inclusive on both ends, matching the review table's date filters.
 
     Stored as ISO day strings (not epochs) so the manifest stays human-readable
     and the same scope can be re-applied after a generation retry or a sync.
@@ -168,51 +166,33 @@ class EntityDateScope(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    created_from: str | None = Field(default=None, description="First Date-added day (UTC, inclusive); None = open.")
-    created_to: str | None = Field(default=None, description="Last Date-added day (UTC, inclusive); None = open.")
-    modified_from: str | None = Field(default=None, description="First Date-modified day (UTC, inclusive); None = open.")
-    modified_to: str | None = Field(default=None, description="Last Date-modified day (UTC, inclusive); None = open.")
+    created_from: str | None = Field(default=None, description="First Date-created day (UTC, inclusive); None = open.")
+    created_to: str | None = Field(default=None, description="Last Date-created day (UTC, inclusive); None = open.")
 
     @classmethod
-    def from_selection(
-        cls,
-        date_added: Mapping[str, Any] | str | None,
-        date_modified: Mapping[str, Any] | str | None,
-    ) -> EntityDateScope | None:
-        """Build a scope from the wizard's two control values (pure)."""
+    def from_selection(cls, date_added: Mapping[str, Any] | str | None) -> EntityDateScope | None:
+        """Build a scope from the wizard's created-date control (pure)."""
         created_from, created_to = _range_days(date_added)
-        modified_from, modified_to = _range_days(date_modified)
-        if not any((created_from, created_to, modified_from, modified_to)):
+        if not any((created_from, created_to)):
             return None
-        return cls(
-            created_from=created_from,
-            created_to=created_to,
-            modified_from=modified_from,
-            modified_to=modified_to,
-        )
+        return cls(created_from=created_from, created_to=created_to)
 
     def created_range(self) -> tuple[int | None, int | None]:
-        """The Date-added window as inclusive epoch-ms bounds."""
+        """The Date-created window as inclusive epoch-ms bounds."""
         return date_range_ms({"from": self.created_from, "to": self.created_to})
 
-    def modified_range(self) -> tuple[int | None, int | None]:
-        """The Date-modified window as inclusive epoch-ms bounds."""
-        return date_range_ms({"from": self.modified_from, "to": self.modified_to})
-
     def has_bounds(self) -> bool:
-        """Whether any side of either window is set (pure)."""
-        return any((self.created_from, self.created_to, self.modified_from, self.modified_to))
+        """Whether any side of the window is set (pure)."""
+        return any((self.created_from, self.created_to))
 
-    def matches(self, creation_date: Any, edit_date: Any) -> bool:
-        """Whether one entity falls inside BOTH windows (pure).
+    def matches(self, creation_date: Any) -> bool:
+        """Whether one entity was created inside the window (pure).
 
         An unknown date cannot be proven inside a window, so an entity with an
-        unparseable/missing value on a CONSTRAINED dimension is excluded. A
-        completely open dimension matches everything (including an unknown date).
+        unparseable/missing value on a CONSTRAINED window is excluded. A
+        completely open window matches everything (including an unknown date).
         """
-        return _within(epoch_ms(creation_date), *self.created_range()) and _within(
-            epoch_ms(edit_date), *self.modified_range()
-        )
+        return _within(epoch_ms(creation_date), *self.created_range())
 
     def _dimension_label(self, start: str | None, end: str | None) -> str:
         if start and end:
@@ -223,24 +203,16 @@ class EntityDateScope(BaseModel):
 
     def summary_label(self) -> str:
         """The one-line operator-facing summary for the Generate screen (pure)."""
-        parts: list[str] = []
-        if self.created_from or self.created_to:
-            parts.append(f"added {self._dimension_label(self.created_from, self.created_to)}")
-        if self.modified_from or self.modified_to:
-            parts.append(f"modified {self._dimension_label(self.modified_from, self.modified_to)}")
-        return " · ".join(parts)
+        if not self.has_bounds():
+            return ""
+        return f"added {self._dimension_label(self.created_from, self.created_to)}"
 
     def prompt_lines(self) -> list[str]:
         """The prompt block lines the generated script sees (pure)."""
-        lines = [DATE_SCOPE_HEADING]
-        if self.created_from or self.created_to:
-            lines.append(
-                f"- **Date added:** {self._dimension_label(self.created_from, self.created_to)} (UTC days, inclusive)"
-            )
-        if self.modified_from or self.modified_to:
-            lines.append(
-                f"- **Date modified:** {self._dimension_label(self.modified_from, self.modified_to)} (UTC days, inclusive)"
-            )
+        lines = [
+            DATE_SCOPE_HEADING,
+            f"- **Date created:** {self._dimension_label(self.created_from, self.created_to)} (UTC days, inclusive)",
+        ]
         lines.append(
             "- The agent filters entity discovery to this window before your code sees the entities; "
             "do not re-implement the date filter."

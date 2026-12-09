@@ -353,7 +353,7 @@ def build_for_each_entity_helper(
             view = _entity_view(entity, lang)
             if not view["shared_id"] or not _visible(view["shared_id"]):
                 return
-            if entity_dates is not None and not entity_dates.matches(view.get("creation_date"), view.get("edit_date")):
+            if entity_dates is not None and not entity_dates.matches(view.get("creation_date")):
                 summary["filtered"] += 1
                 return
             check_pass_memory()

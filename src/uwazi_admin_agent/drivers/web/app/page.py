@@ -11,7 +11,7 @@ from loguru import logger
 from nicegui import app, context, ui
 
 from uwazi_admin_agent.drivers.links import startup_login_links
-from uwazi_admin_agent.drivers.web.host_guard import assert_safe_bind
+from uwazi_admin_agent.drivers.web.host_guard import assert_safe_bind, cookie_https_only
 from uwazi_admin_agent.drivers.web.instances import INSTANCE_URLS, page_link
 from uwazi_admin_agent.drivers.web.run_service import (
     fetch_entity_document_bytes,
@@ -207,6 +207,7 @@ def main() -> None:
     port = int(os.environ.get("ADMIN_WEB_PORT", "5055"))
     host = os.environ.get("ADMIN_WEB_HOST", "127.0.0.1")
     public_url = os.environ.get("ADMIN_WEB_PUBLIC_URL", "")
+    https_only = cookie_https_only(public_url)
     storage_secret = _storage_secret()
     assert_safe_bind(host, public_url, storage_secret)
     user = os.environ.get("UWAZI_USER", "").strip()
@@ -231,6 +232,7 @@ def main() -> None:
         reload=False,
         title="Uwazi Admin Agent",
         favicon=FAVICON_SVG,
+        session_middleware_kwargs={"https_only": https_only},
         storage_secret=storage_secret,
         show=login_paths[0] if login_paths else "/",
         show_welcome_message=False,

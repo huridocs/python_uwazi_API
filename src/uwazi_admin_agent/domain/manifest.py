@@ -233,7 +233,7 @@ class MigrationManifest(BaseModel):
     entity_dates: EntityDateScope | None = Field(
         default=None,
         description=(
-            "The wizard's Date added / Date modified windows, persisted at task creation. "
+            "The wizard's Date created window, persisted at task creation. "
             "Every planning pass (initial generation, retry, Sync with Uwazi) and the "
             "validation pass enforce it, so the task keeps processing the same entity "
             "population after a generation failure or a table refresh. None = any date."

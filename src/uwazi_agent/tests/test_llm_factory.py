@@ -72,9 +72,7 @@ def test_openrouter_needs_a_model_and_a_key() -> None:
     with pytest.raises(RuntimeError, match="OPENROUTER_MODEL"):
         build_llm(env={"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "test-key"})
 
-    llm = build_llm(
-        env={"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "test-key", "OPENROUTER_MODEL": "vendor/model"}
-    )
+    llm = build_llm(env={"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "test-key", "OPENROUTER_MODEL": "vendor/model"})
     assert isinstance(llm, OpenRouterAdapter)
     assert llm.base_url == "https://openrouter.ai/api/v1"
 

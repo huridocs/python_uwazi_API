@@ -949,8 +949,7 @@ DRIFT_LIMITED_MARKER: str = "limited check:"
 # The always-visible header sync action's tooltip. It says what the click does
 # and — because the table is a projection — that it cannot write anything.
 DRIFT_SYNC_TOOLTIP: str = (
-    "Sync with Uwazi — re-read the entities and rebuild this table from the current script. "
-    "It never applies suggestions."
+    "Sync with Uwazi — re-read the entities and rebuild this table from the current script. It never applies suggestions."
 )
 
 # The status/dot is clickable; the tooltip points that out rather than leaving
