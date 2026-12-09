@@ -511,6 +511,7 @@ async def run_auto_scan(
     budget: LlmBudget | None = None,
     script_override: str | None = None,
     plan_kind_override: str | None = None,
+    entity_dates_override: EntityDateScope | None = None,
 ) -> ReconciliationSummary:
     """Run the PLANNING pass over ``run_id``'s script and fill the review table.
 
@@ -534,6 +535,7 @@ async def run_auto_scan(
         None,
         script_override=script_override,
         plan_kind_override=plan_kind_override,
+        entity_dates_override=entity_dates_override,
     )
     # The rows just recorded are Uwazi's CURRENT state: capture their editDates
     # as the drift baseline now, so a later manual edit is detectable. Failure
@@ -552,6 +554,7 @@ async def generate_predictions(
     shared_ids: list[str] | None = None,
     script_override: str | None = None,
     plan_kind_override: str | None = None,
+    entity_dates_override: EntityDateScope | None = None,
 ) -> ReconciliationSummary:
     """Run the planning pass over a run's script and persist its rows.
 
@@ -611,7 +614,7 @@ async def generate_predictions(
         # The property the run's score measures is not readable either: its
         # stored value must never become the proposal it is compared against.
         hidden_property=hidden_measured_property(url, run_id),
-        entity_dates=manifest.entity_dates,
+        entity_dates=entity_dates_override if entity_dates_override is not None else manifest.entity_dates,
     )
     return use_case.last_reconciliation or ReconciliationSummary()
 
@@ -667,6 +670,11 @@ async def regenerate_from_chat(
     manifest = runtime.backup_store.load_manifest(run_id)
     run_path = _paths(url).runs_path / run_id
     final_prompt = build_final_prompt_from_chat(history)
+    # A chat request can change the Date created window in prose. Recover the
+    # LAST stated window and use it for this pass (and persist it below), or
+    # the re-plan keeps filtering by the old one.
+    prompt_scope = EntityDateScope.from_prompt(final_prompt)
+    effective_scope = prompt_scope or manifest.entity_dates
     try:
         previous_script = read_run_script(url, run_id)
     except OSError:
@@ -708,6 +716,7 @@ async def regenerate_from_chat(
             budget,
             script_override=script.python_code,
             plan_kind_override=script.plan_kind,
+            entity_dates_override=effective_scope,
         )
     except PredictionPassError as exc:
         # The regenerated plan has NOTHING runnable (or its kind is contradicted):
@@ -729,6 +738,7 @@ async def regenerate_from_chat(
     manifest.status = RunStatus.PLANNED
     manifest.error = None
     manifest.error_step = None
+    manifest.entity_dates = effective_scope
     manifest.validated_prompt = final_prompt
     runtime.backup_store.save_manifest(run_id, manifest)
     logger.info(

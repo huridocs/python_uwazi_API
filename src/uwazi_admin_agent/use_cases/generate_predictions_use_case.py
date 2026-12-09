@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -46,6 +46,7 @@ from uwazi_admin_agent.domain.suggestion import (
     PredictionAttemptStatus,
     PredictionPass,
     Suggestion,
+    SuggestionFilter,
     SuggestionStatus,
 )
 from uwazi_admin_agent.domain.suggestion_scoring import (
@@ -426,6 +427,7 @@ class GeneratePredictionsUseCase:
         exclude_scope: set[str] | None = None,
         hidden_property: str | None = None,
         entity_dates: EntityDateScope | None = None,
+        missing_shared_ids: Iterable[str] | None = None,
     ) -> PredictionPass:
         """Run one prediction pass and persist its suggestions.
 
@@ -444,6 +446,12 @@ class GeneratePredictionsUseCase:
         an empty table, so every recorded row is a new identity and lands
         PENDING, and a later pass over the same scope refreshes the rows it
         still produces and retires the ones it no longer does.
+
+        ``missing_shared_ids`` names entities a caller's live check found gone
+        from Uwazi (the review table's sync). When they are EVERY entity the
+        run has a row for, a pass that records nothing is the correct
+        reconciliation — the rows are deleted — not a failed generation, so the
+        intent gate accepts it instead of refusing the sync.
         """
         started = time.monotonic()
         # The generation turn before this pass is not memory-guarded while it
@@ -491,7 +499,6 @@ class GeneratePredictionsUseCase:
         result, error, aborted = await asyncio.to_thread(
             self._run_script, script, records, ledger, run_id, scope, excluded, hidden_property, entity_dates
         )
-
         # 1. RENDER the plan into the rows the table would show. Hydration is what
         #    reveals that a proposed value equals the stored one; the outcome
         #    filter turns such rows into display-only ``matched`` evidence. Both
@@ -534,6 +541,15 @@ class GeneratePredictionsUseCase:
         refusal: str | None = None
         if error is None and not aborted:
             refusal = plan_refusal(records, suggestions, plan_kind, result)
+            if refusal is not None and missing_shared_ids and self._every_row_missing(run_id, missing_shared_ids):
+                # The script can no longer produce a row for ANY entity the
+                # table holds: they were all deleted in Uwazi. Deleting the
+                # stale rows is the reconciliation, not a failed generation.
+                logger.info(
+                    "prediction pass run={}: accepting an empty plan; every tabled entity is gone from Uwazi",
+                    run_id,
+                )
+                refusal = None
         if refusal is not None:
             logger.warning("prediction pass REFUSED run={}: {}", run_id, refusal)
             final = pass_row.model_copy(
@@ -661,6 +677,21 @@ class GeneratePredictionsUseCase:
         return final
 
     # --- internals -----------------------------------------------------------
+
+    def _every_row_missing(self, run_id: str, missing_shared_ids: Iterable[str]) -> bool:
+        """Whether every entity the run has a row for is gone from Uwazi.
+
+        Only then does an empty plan mean "the table is empty because its
+        entities were deleted" rather than "the script stopped producing the
+        work it used to": with even one live entity still tabled, a plan that
+        records nothing is a failed generation and the gate must refuse it.
+        """
+        # Regular rows only: a validation (holdout) row is evidence, not work,
+        # and its live entity must not keep a production table that is empty
+        # because every production entity was deleted from being accepted.
+        known = set(self._store.shared_ids(run_id, SuggestionFilter(is_validation=False)))
+        gone = {str(one) for one in missing_shared_ids}
+        return bool(known) and known <= gone
 
     def _run_script(
         self,

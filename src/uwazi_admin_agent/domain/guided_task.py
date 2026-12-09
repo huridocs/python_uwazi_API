@@ -80,12 +80,14 @@ SCOPE_LABELS: dict[str, str] = {
 SOURCE_PDF = "main_pdf"
 SOURCE_ATTACHMENTS = "attachments"
 SOURCE_METADATA = "metadata"
-SOURCES: tuple[str, ...] = (SOURCE_PDF, SOURCE_ATTACHMENTS, SOURCE_METADATA)
+SOURCE_NONE = "none"
+SOURCES: tuple[str, ...] = (SOURCE_PDF, SOURCE_ATTACHMENTS, SOURCE_METADATA, SOURCE_NONE)
 
 SOURCE_LABELS: dict[str, str] = {
     SOURCE_PDF: "Main PDF(s) (primary attached document)",
     SOURCE_ATTACHMENTS: "Supporting files / attachments",
     SOURCE_METADATA: "Entity metadata properties",
+    SOURCE_NONE: "None (the rule is not based on existing entity data)",
 }
 
 INPUT_LANGUAGE_MATCH = "match"
@@ -417,6 +419,10 @@ def validate_answers(answers: GuidedAnswers) -> list[str]:
             errors.append("Describe the filter or condition that selects the entities.")
         if not answers.sources:
             errors.append("Choose at least one input source to read.")
+        if SOURCE_NONE in answers.sources and len(answers.sources) > 1:
+            errors.append("'None' cannot be combined with another input source.")
+        if SOURCE_NONE in answers.sources and answers.goal != GOAL_CUSTOM:
+            errors.append("'None' is only available for a custom task.")
         if SOURCE_METADATA in answers.sources and not answers.metadata_properties:
             errors.append("List the metadata properties to read, or uncheck 'Entity metadata properties' as a source.")
         if answers.input_language_mode not in INPUT_LANGUAGE_MODES:
@@ -627,6 +633,8 @@ def _scope_text(answers: GuidedAnswers) -> str:
 
 def _sources_text(answers: GuidedAnswers) -> str:
     parts: list[str] = []
+    if SOURCE_NONE in answers.sources:
+        return SOURCE_LABELS[SOURCE_NONE]
     if SOURCE_PDF in answers.sources:
         parts.append(SOURCE_LABELS[SOURCE_PDF])
     if SOURCE_ATTACHMENTS in answers.sources:
@@ -639,6 +647,8 @@ def _sources_text(answers: GuidedAnswers) -> str:
 
 def _sources_inline(answers: GuidedAnswers) -> str:
     parts: list[str] = []
+    if SOURCE_NONE in answers.sources:
+        return "the task instructions only"
     if SOURCE_PDF in answers.sources:
         parts.append("the main PDF(s)")
     if SOURCE_ATTACHMENTS in answers.sources:
@@ -938,6 +948,7 @@ __all__ = [
     "SOURCE_ATTACHMENTS",
     "SOURCE_LABELS",
     "SOURCE_METADATA",
+    "SOURCE_NONE",
     "SOURCE_PDF",
     "WizardLanguage",
     "WizardProperty",

@@ -76,6 +76,11 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
         changed_ids = set(store.shared_ids(run_id, SuggestionFilter()))
         changed_ids.update(row.shared_id for row in store.drift_baseline(run_id))
         changed_in_uwazi = None
+    # Entities deleted in Uwazi since the baseline: the re-plan cannot produce
+    # their rows anymore, so reconciliation deletes them. The ids go to the
+    # planning pass so a table emptied by those deletions is not refused as a
+    # failed generation.
+    missing_ids = {entry.shared_id for entry in report.missing} if report is not None else set()
     # The file operations' sources are ALWAYS re-read: attaching a supporting
     # file does not bump editDate, so the drift scan can miss it, yet the
     # script's get_entity_files would keep serving the cached raw without the
@@ -112,6 +117,7 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
         # property exactly like generation did.
         hidden_property=hidden_property(url, run_id),
         entity_dates=manifest.entity_dates,
+        missing_shared_ids=missing_ids,
     )
     summary = use_case.last_reconciliation or ReconciliationSummary()
 

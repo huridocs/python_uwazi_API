@@ -52,7 +52,6 @@ from uwazi_admin_agent.drivers.web.task_dialogs import (
 )
 
 from .broadcast import _broadcast_rows
-from .date_fields import build_date_field
 from .guided_form import build_guided_step, ensure_guided_form, start_guided_flow
 from .state import _broadcast_notify, _busy_run_text, _notify_error, _session_ended
 
@@ -84,10 +83,6 @@ def _wizard_path(state: dict[str, Any]) -> list[tuple[str, str]]:
         steps.append(("custom", "Custom task"))
     else:
         steps.append(("guided", "Questions"))
-    # The guided flow captures the created-date window on its scope screen; a
-    # custom task has no guided questions, so it keeps the standalone step.
-    if source == GOAL_CUSTOM:
-        steps.append(("dates", "Entity dates"))
     # The test set exists ONLY for a guided fill-a-property flow: there is no
     # measured property (and no label) to score otherwise.
     if _validation_goal(state) == GOAL_FILL:
@@ -132,9 +127,6 @@ def _new_task_wizard() -> None:
             state["_stepper"] = stepper
             _wizard_step_task(state, stepper, dialog)
             _wizard_step_guided(state, dialog)
-            # The date scope is captured before the test set so the sample is
-            # drawn from the same entity population the task will process.
-            _wizard_step_dates(state, stepper, dialog)
             # The test set is defined BEFORE the two AI steps: the allowance and
             # the prompt-understanding questions both depend on what the score
             # will measure, not the other way round.
@@ -275,13 +267,13 @@ def _advance_with_prompt(state: dict[str, Any], prompt: str, stepper: Any) -> No
     # test-set content HERE (not only at build time) so it follows the goal.
     _render_test_set_step(state)
     _sync_test_set_step(state)
-    # A guided task picks its created-date window on the scope question, so it
-    # goes straight to the test set (fill) or the AI allowance; only a custom
-    # task still visits the standalone date step.
-    if state.get("_prompt_source") == _PROMPT_SOURCE_GUIDED:
-        stepper.set_value("test_set" if _validation_goal(state) == GOAL_FILL else "caps")
+    # The guided flow captures its created-date window on the scope screen, so
+    # it goes to the test set (fill) or the AI allowance. A custom task has no
+    # guided questions (and no date step) and goes straight to the allowance.
+    if state.get("_prompt_source") == _PROMPT_SOURCE_GUIDED and _validation_goal(state) == GOAL_FILL:
+        stepper.set_value("test_set")
     else:
-        stepper.set_value("dates")
+        stepper.set_value("caps")
 
 
 def _sync_test_set_step(state: dict[str, Any]) -> None:
@@ -340,46 +332,9 @@ def _wizard_step_guided(state: dict[str, Any], dialog: Any) -> None:
     )
 
 
-def _wizard_step_dates(state: dict[str, Any], stepper: Any, dialog: Any) -> None:
-    """The task's entity-date scope, captured before the test set and the AI steps.
-
-    This is TASK SCOPING, not a review-table filter: the chosen windows are
-    persisted on the run and applied to every entity discovery, so the generated
-    task processes only the selected population — on the first generation, on a
-    retry, on "Sync with Uwazi", and in the scoring pass.
-    """
-    with ui.step(name="dates", title="Entity dates", icon="date_range"):
-        ui.label("Which entities should this task process?").classes("text-h6 q-mb-sm")
-        ui.label("Keep only entities created in Uwazi inside this period. Leave the window empty to keep it open.").classes(
-            "text-body2 text-grey-7 q-mb-md"
-        )
-        with ui.row().classes("w-full gap-4 wrap"):
-            build_date_field(state, "date_added", "Date created")
-        ui.label(
-            "The generated task only discovers entities created inside these UTC days (inclusive). A test set is "
-            "drawn from the same population."
-        ).classes("text-caption text-grey-7 q-mt-sm")
-        with ui.row().classes("q-mt-lg w-full justify-between"):
-            ui.button("Cancel", on_click=lambda: dialog.close()).props("flat no-caps").classes("uw-btn-ghost")
-            ui.button("Back", on_click=lambda: _wizard_dates_back(state)).props("flat no-caps").classes("uw-btn-ghost")
-            ui.button("Next", icon="arrow_forward", on_click=lambda: _wizard_dates_next(state, stepper)).props(
-                "unelevated no-caps color=primary"
-            )
-
-
 def _wizard_date_scope(state: dict[str, Any]) -> EntityDateScope | None:
     """The created-date window chosen in the wizard as a persisted scope (pure)."""
     return EntityDateScope.from_selection(state.get("date_added"))
-
-
-def _wizard_dates_back(state: dict[str, Any]) -> None:
-    """Back from the date scope: the screen that produced the prompt."""
-    _wizard_back_to_prompt_step(state)
-
-
-def _wizard_dates_next(state: dict[str, Any], stepper: Any) -> None:
-    """Continue to the test set (fill flow only) or straight to the AI allowance."""
-    stepper.set_value("test_set" if _validation_goal(state) == GOAL_FILL else "caps")
 
 
 def _wizard_step_validate(state: dict[str, Any], stepper: Any, dialog: Any) -> None:
@@ -709,11 +664,8 @@ def _validation_mode_changed(state: dict[str, Any], value: Any) -> None:
 
 
 def _wizard_validation_back(state: dict[str, Any]) -> None:
-    """Back from the test set: the guided questions (date included) or the date step."""
-    if state.get("_prompt_source") == _PROMPT_SOURCE_GUIDED:
-        _wizard_back_to_prompt_step(state)
-        return
-    state["_stepper"].set_value("dates")
+    """Back from the test set: the screen that produced the prompt."""
+    _wizard_back_to_prompt_step(state)
 
 
 def _wizard_validation_next(state: dict[str, Any], stepper: Any) -> None:
@@ -1034,14 +986,11 @@ def _sync_caps_fields(state: dict[str, Any]) -> None:
 
 
 def _wizard_caps_back(state: dict[str, Any]) -> None:
-    """Back from the AI allowance: the test set, the guided questions, or the date step."""
+    """Back from the AI allowance: the test set or the screen that produced the prompt."""
     if _validation_goal(state) == GOAL_FILL:
         state["_stepper"].set_value("test_set")
         return
-    if state.get("_prompt_source") == _PROMPT_SOURCE_GUIDED:
-        _wizard_back_to_prompt_step(state)
-        return
-    state["_stepper"].set_value("dates")
+    _wizard_back_to_prompt_step(state)
 
 
 def _wizard_step_generate(state: dict[str, Any], dialog: Any, stepper: Any) -> None:

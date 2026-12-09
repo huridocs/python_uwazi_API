@@ -88,8 +88,8 @@ def test_a_compacted_prompt_stays_applied_when_every_request_was_already_run() -
     assert compacted[-1].status is ChatPromptStatus.APPLIED
 
 
-def test_the_compacted_chat_shows_the_base_prompt_and_one_compacted_bubble() -> None:
-    """The operator sees the run's prompt plus the ONE rewritten prompt."""
+def test_the_compacted_chat_shows_only_the_rewritten_prompt() -> None:
+    """The rewrite is self-contained: ONE bubble, no repeated base prompt."""
     history = [
         _original(),
         _operator("also set the case reference"),
@@ -99,10 +99,10 @@ def test_the_compacted_chat_shows_the_base_prompt_and_one_compacted_bubble() -> 
     compacted = apply_compaction(history, "Set both references.", "12:00")
     bubbles = _compacted_bubbles(compacted)
 
-    assert [label for label, *_rest in bubbles] == ["Base prompt", "Compacted prompt"]
-    assert bubbles[1][1] == "Set both references."
-    assert bubbles[1][2] == "12:00"
-    assert bubbles[1][3] is ChatPromptStatus.PENDING
+    assert [label for label, *_rest in bubbles] == ["Compacted prompt"]
+    assert bubbles[0][1] == "Set both references."
+    assert bubbles[0][2] == "12:00"
+    assert bubbles[0][3] is ChatPromptStatus.PENDING
 
 
 def test_the_generation_llm_receives_the_compacted_prompt_and_the_original() -> None:

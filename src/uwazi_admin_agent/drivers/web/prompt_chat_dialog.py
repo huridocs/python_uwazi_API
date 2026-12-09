@@ -790,11 +790,10 @@ async def _do_compact(state: dict[str, Any]) -> None:
 def _replace_chat_with_compaction(state: dict[str, Any], compacted: str) -> None:
     """Swap the chat's bubbles and history for the compacted prompt.
 
-    The run's own context survives as the base bubble (the original prompt and
-    its resolved clarifications): the run itself did not change, only the
-    conversation did. Every other bubble is replaced by the ONE compacted
-    prompt, which keeps the run-status badge of the conversation it summarizes
-    (applied when every request was already Run).
+    The rewritten prompt is self-contained, so it replaces the whole visible
+    chat as ONE bubble, keeping the run-status badge of the conversation it
+    summarizes (applied when every request was already Run). The history keeps
+    the run's SYSTEM context for prompt assembly.
     """
     messages = state["_messages"]
     stamp = _stamp()
@@ -824,19 +823,15 @@ def _replace_chat_with_compaction(state: dict[str, Any], compacted: str) -> None
 def _compacted_bubbles(history: list[ChatMessage]) -> list[tuple[str, str, str, ChatPromptStatus]]:
     """The bubbles a compacted chat renders (pure).
 
-    The base prompt (the original + its resolved clarifications) first, then
-    the ONE compacted prompt — the whole conversation collapsed into it.
+    ONE bubble: the compacted prompt is self-contained (it already carries the
+    run's decisions), so the chat shows the rewrite alone instead of repeating
+    the base prompt beside it.
     """
-    bubbles: list[tuple[str, str, str, ChatPromptStatus]] = []
-    system = [message for message in history if message.role is ChatRole.SYSTEM]
-    if system:
-        baseline = build_final_prompt_from_chat(system).strip()
-        if baseline:
-            bubbles.append(("Base prompt", baseline, "", ChatPromptStatus.APPLIED))
-    compacted = [message for message in history if message.role is ChatRole.OPERATOR]
-    for message in compacted:
-        bubbles.append(("Compacted prompt", message.text, message.stamp, message.status))
-    return bubbles
+    return [
+        ("Compacted prompt", message.text, message.stamp, message.status)
+        for message in history
+        if message.role is ChatRole.OPERATOR
+    ]
 
 
 def _set_busy(state: dict[str, Any], busy: bool, message: str = "") -> None:

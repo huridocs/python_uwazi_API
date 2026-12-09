@@ -12,6 +12,7 @@ from .guided_task import (
     GOAL_FILL,
     OUTPUT_SPECIFIC,
     SOURCE_METADATA,
+    SOURCE_NONE,
     SPECIFIC_INPUT_LANGUAGE_MODES,
     GuidedAnswers,
     fill_is_classification,
@@ -158,8 +159,13 @@ def question_error(question: str, answers: GuidedAnswers) -> str | None:
             return "Describe the rules or formatting for the generated value."
     if question == FALLBACK_VALUE_QUESTION and not answers.fallback_value.strip():
         return "Enter the fallback value to suggest."
-    if question == SOURCES_QUESTION and not answers.sources:
-        return "Choose at least one input source."
+    if question == SOURCES_QUESTION:
+        if not answers.sources:
+            return "Choose at least one input source."
+        if SOURCE_NONE in answers.sources and len(answers.sources) > 1:
+            return "'None' cannot be combined with another input source."
+        if SOURCE_NONE in answers.sources and answers.goal != GOAL_CUSTOM:
+            return "'None' is only available for a custom task."
     if question == METADATA_PROPERTIES_QUESTION and not answers.metadata_properties:
         return "Choose or enter at least one metadata property."
     if question == INPUT_LANGUAGES_QUESTION and not answers.input_languages:

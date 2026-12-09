@@ -905,7 +905,6 @@ def _current_filter(
         text=state["text"],
         offset=state["offset"],
         limit=limit,
-        date_added=state.get("date_added"),
         sort_by=state["sort_by"],
         sort_desc=state["sort_desc"],
     )

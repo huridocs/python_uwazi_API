@@ -50,6 +50,7 @@ from uwazi_admin_agent.domain.guided_task import (
     FALLBACK_LABELS,
     FALLBACK_VALUE,
     GOAL_CREATE,
+    GOAL_CUSTOM,
     GOAL_FILL,
     GOAL_LABELS,
     INPUT_LANGUAGE_LABELS,
@@ -64,6 +65,7 @@ from uwazi_admin_agent.domain.guided_task import (
     SOURCE_ATTACHMENTS,
     SOURCE_LABELS,
     SOURCE_METADATA,
+    SOURCE_NONE,
     SOURCE_PDF,
     SOURCES,
     GuidedAnswers,
@@ -456,13 +458,17 @@ def _render_question_control(state: dict[str, Any], question: str, answers: Guid
         filter_area = ui.column().classes("w-full q-mt-sm")
         state["_guided_scope_filter_area"] = filter_area
         with filter_area:
-            _input(state, "scope_filter", answers.scope_filter, "Filter or condition")
+            _textarea(state, "scope_filter", answers.scope_filter, label="Filter or condition", min_height=80)
         _toggle_filter()
     elif question == SOURCES_QUESTION:
         state["_guided_draft_sources"] = set(answers.sources)
+        state["_guided_source_checks"] = {}
         ui.label("Choose all that apply.").classes("text-body2 text-grey-7 q-mb-sm")
-        for source in SOURCES:
-            ui.checkbox(
+        # "None" exists for a custom rule that is not based on entity data: an
+        # extraction (fill) task always reads something, so it is not offered.
+        options = SOURCES if answers.goal == GOAL_CUSTOM else tuple(one for one in SOURCES if one != SOURCE_NONE)
+        for source in options:
+            state["_guided_source_checks"][source] = ui.checkbox(
                 SOURCE_LABELS[source],
                 value=source in answers.sources,
                 on_change=lambda event, source=source: _source_changed(state, source, bool(event.value)),
@@ -643,11 +649,24 @@ def _languages(state: dict[str, Any], field: str, value: tuple[str, ...], label:
 
 
 def _source_changed(state: dict[str, Any], source: str, selected: bool) -> None:
+    """Keep "None" exclusive with the real input sources."""
     sources: set[str] = state["_guided_draft_sources"]
-    if selected:
-        sources.add(source)
-    else:
+    checks: dict[str, Any] = state.get("_guided_source_checks") or {}
+    if not selected:
         sources.discard(source)
+        return
+    if source == SOURCE_NONE:
+        for other, widget in checks.items():
+            if other != SOURCE_NONE and widget.value:
+                widget.value = False
+        sources.clear()
+        sources.add(SOURCE_NONE)
+        return
+    sources.discard(SOURCE_NONE)
+    none_widget = checks.get(SOURCE_NONE)
+    if none_widget is not None and none_widget.value:
+        none_widget.value = False
+    sources.add(source)
 
 
 def _commit_current(state: dict[str, Any]) -> GuidedAnswers:

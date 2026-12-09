@@ -13,6 +13,7 @@ a calendar day, so a single day means ``00:00:00.000`` through
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, time, timezone
 from typing import Any
@@ -27,6 +28,20 @@ _MILLISECONDS_THRESHOLD: int = 100_000_000_000
 _END_OF_DAY: time = time(23, 59, 59, 999000)
 
 DATE_SCOPE_HEADING: str = "### Entity Date Scope"
+
+_ISO_DAY: str = r"\d{4}-\d{2}-\d{2}"
+_RANGE_SEPARATOR: str = r"(?:→|->|–|—|\bto\b|\bthrough\b|\buntil\b)"
+# An explicit ISO range anywhere in a prompt (a scope block or a chat answer).
+_DATE_RANGE_RE: re.Pattern[str] = re.compile(
+    rf"({_ISO_DAY})\s*{_RANGE_SEPARATOR}\s*({_ISO_DAY})",
+    re.IGNORECASE,
+)
+# The wording that makes a bare range a DATE-SCOPE statement rather than some
+# entity value the conversation quoted.
+_DATE_SCOPE_WORDS_RE: re.Pattern[str] = re.compile(
+    r"date\s+(?:scope|created|added)|creation\s+date|created\s+in\s+uwazi",
+    re.IGNORECASE,
+)
 
 
 def epoch_ms(value: Any) -> int | None:
@@ -176,6 +191,49 @@ class EntityDateScope(BaseModel):
         if not any((created_from, created_to)):
             return None
         return cls(created_from=created_from, created_to=created_to)
+
+    @classmethod
+    def from_prompt(cls, prompt: str) -> EntityDateScope | None:
+        """Recover the Date-created window a prompt states (pure).
+
+        The wizard appends the scope block to the prompt, and a chat request
+        that changes the window restates it in the conversation. The LAST
+        statement wins: an explicit ``### Entity Date Scope`` block when the
+        prompt was rewritten, otherwise the last ISO range mentioned next to
+        date-scope wording (a clarification's prose says "Date created: ...
+        2026-09-01 through 2026-09-30"). ``None`` = no window stated.
+        """
+        text = prompt or ""
+        ranges = list(_DATE_RANGE_RE.finditer(text))
+        block_at = text.rfind(DATE_SCOPE_HEADING)
+        if block_at >= 0:
+            block = text[block_at:]
+            line = next((one for one in block.splitlines() if "Date created" in one), "")
+            scope = cls._from_prompt_line(line)
+            # An older block loses to a later restatement in the conversation;
+            # a block at the end is the prompt's own final word.
+            if scope is not None and (not ranges or block_at > ranges[-1].start()):
+                return scope
+        for match in reversed(ranges):
+            lead = text[max(0, match.start() - 300) : match.start()]
+            if _DATE_SCOPE_WORDS_RE.search(lead):
+                return cls(created_from=match.group(1), created_to=match.group(2))
+        return None
+
+    @classmethod
+    def _from_prompt_line(cls, line: str) -> EntityDateScope | None:
+        """One ``Date created:`` line as a scope (pure; None when it names no day)."""
+        days = [one for one in re.findall(_ISO_DAY, line or "") if _parse_day(one) is not None]
+        if not days:
+            return None
+        if len(days) >= 2:
+            return cls(created_from=days[0], created_to=days[1])
+        lowered = line.lower()
+        if "until" in lowered:
+            return cls(created_to=days[0])
+        if "from" in lowered:
+            return cls(created_from=days[0])
+        return cls(created_from=days[0], created_to=days[0])
 
     def created_range(self) -> tuple[int | None, int | None]:
         """The Date-created window as inclusive epoch-ms bounds."""

@@ -101,6 +101,24 @@ def test_external_delete_removes_the_row(workspace: AdminE2EWorkspace) -> None:
     assert len(rows) == len(ws.entity_ids) - 1
 
 
+def test_deleting_every_entity_empties_the_table_instead_of_failing_the_sync(
+    workspace: AdminE2EWorkspace,
+) -> None:
+    """A script that now finds nothing is a valid sync when every row's entity is gone."""
+    ws = workspace
+    run_id = ws.new_run(
+        update_template_script(ws.template_name, f"{ws.namespace}_", ws.languages.default, ws.value("all-gone"))
+    )
+    assert len(ws.suggestions(run_id)) == len(ws.entity_ids)
+
+    for shared_id in list(ws.entity_ids):
+        ws.external_delete(shared_id)
+    result = ws.update_table(run_id)
+    assert result.changed_in_uwazi is not None
+    assert result.reconciliation.removed == len(ws.entity_ids)
+    assert ws.suggestions(run_id) == []
+
+
 def test_external_new_entity_is_inserted(workspace: AdminE2EWorkspace) -> None:
     """An entity created in Uwazi gets a new review row on the next refresh."""
     ws = workspace
