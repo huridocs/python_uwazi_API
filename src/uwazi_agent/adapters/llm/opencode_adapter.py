@@ -1,3 +1,6 @@
+from uuid import uuid4
+
+from openai import AsyncOpenAI
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -21,8 +24,17 @@ class OpenCodeAdapter(LlmPort):
     def __init__(self, model: str, base_url: str, api_key: str) -> None:
         self.model_name = model
         self.base_url = base_url
+        # OpenCode's gateway routes by session and answers 400 MissingSessionID
+        # without this header. One stable id per adapter (one conversation).
+        self.session_id = uuid4().hex
         self.api_key = api_key
 
     def get_model(self) -> Model:
-        provider = OpenAIProvider(base_url=self.base_url, api_key=self.api_key)
+        provider = OpenAIProvider(
+            openai_client=AsyncOpenAI(
+                base_url=self.base_url,
+                api_key=self.api_key,
+                default_headers={"x-opencode-session": self.session_id},
+            )
+        )
         return OpenAIChatModel(self.model_name, provider=provider)

@@ -91,3 +91,13 @@ def test_explicit_provider_argument_overrides_the_environment() -> None:
     llm = build_llm(provider="opencode", env={"LLM_PROVIDER": "ollama", "OPENCODE_API_KEY": "oc_sk_test"})
 
     assert isinstance(llm, OpenCodeAdapter)
+
+
+def test_opencode_requests_carry_a_session_header() -> None:
+    """The gateway answers 400 MissingSessionID without x-opencode-session."""
+    llm = build_llm(env={"LLM_PROVIDER": "opencode", "OPENCODE_API_KEY": "oc_sk_test"})
+
+    model = llm.get_model()
+
+    assert llm.session_id
+    assert model.client.default_headers["x-opencode-session"] == llm.session_id
