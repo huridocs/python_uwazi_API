@@ -112,6 +112,10 @@ OLLAMA_API_KEY=<api-key>
   `https://admin.example.org`). It is the declared origin for a remote
   deployment (the host guard refuses another host without it). When unset, the
   app is loopback-only.
+- `ADMIN_WEB_ALLOW_INSECURE=1` lets a non-loopback bind serve plain HTTP (for a
+  trusted VPN or private LAN). It drops the HTTPS requirement and never marks
+  the session cookie `Secure`; `ADMIN_WEB_STORAGE_SECRET` is still required.
+  Leave it unset when a reverse proxy terminates TLS.
 - `ADMIN_WEB_STORAGE_SECRET` signs the session cookie. **Set it in any shared
   deployment:** the cookie's session id is the only thing naming the
   server-side session, so a well-known value would let a leaked id be replayed

@@ -207,9 +207,15 @@ def main() -> None:
     port = int(os.environ.get("ADMIN_WEB_PORT", "5055"))
     host = os.environ.get("ADMIN_WEB_HOST", "127.0.0.1")
     public_url = os.environ.get("ADMIN_WEB_PUBLIC_URL", "")
-    https_only = cookie_https_only(public_url)
+    allow_insecure = os.environ.get("ADMIN_WEB_ALLOW_INSECURE", "").strip().lower() in {"1", "true", "yes", "on"}
+    https_only = cookie_https_only(public_url, allow_insecure=allow_insecure)
     storage_secret = _storage_secret()
-    assert_safe_bind(host, public_url, storage_secret)
+    assert_safe_bind(host, public_url, storage_secret, allow_insecure=allow_insecure)
+    if allow_insecure:
+        logger.warning(
+            "ADMIN_WEB_ALLOW_INSECURE is set: serving the admin app over plain HTTP. "
+            "The VPN/network must provide the transport security; the session cookie is not marked Secure."
+        )
     user = os.environ.get("UWAZI_USER", "").strip()
     # The absolute links go to the terminal (the operator of a remote
     # deployment cannot use a loopback address); the relative ones are the
