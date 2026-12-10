@@ -8,7 +8,6 @@ from typing import Any
 
 from loguru import logger
 
-from uwazi_admin_agent.adapters.pydantic_ai_runtime import PydanticAiLlmRuntime
 from uwazi_admin_agent.adapters.sqlite_suggestion_store import SqliteSuggestionStore
 from uwazi_admin_agent.configuration import (
     DUMMY_LANGUAGE,
@@ -35,6 +34,7 @@ from uwazi_admin_agent.use_cases.generate_predictions_use_case import (
 from .drift import _template_id, sync_drift_baseline
 from .models import GenerateError, TableUpdateResult
 from .review import current_pass
+from .script_llm import script_llm_runtime
 from .wiring import _script_caps_budget, build_suggestion_store, read_run_script
 
 
@@ -98,7 +98,7 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
         segmentation_repository=runtime.segmentation_repository,
         url_fetcher=runtime.url_fetcher,
         suggestion_store=store,
-        llm_runtime=PydanticAiLlmRuntime(runtime.llm),
+        llm_runtime=script_llm_runtime(url, manifest, fallback_llm=runtime.llm),
         default_language=DUMMY_LANGUAGE,
         template_labels=runtime.template_labels,
         translation_port=runtime.translation_port,

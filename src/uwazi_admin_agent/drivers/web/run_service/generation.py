@@ -11,7 +11,6 @@ from typing import Any
 import yaml
 from loguru import logger
 
-from uwazi_admin_agent.adapters.pydantic_ai_runtime import PydanticAiLlmRuntime
 from uwazi_admin_agent.adapters.script_emitter import emit_generated_script
 from uwazi_admin_agent.configuration import (
     DUMMY_LANGUAGE,
@@ -34,6 +33,7 @@ from uwazi_admin_agent.domain.review_refresh import (
     ReconciliationSummary,
 )
 from uwazi_admin_agent.domain.run_name import validate_run_name
+from uwazi_admin_agent.domain.script_llm import ScriptLlmConfig
 from uwazi_admin_agent.domain.suggestion import (
     DISPLAY_ONLY_OPS,
     INFO_OP,
@@ -57,6 +57,7 @@ from uwazi_admin_agent.use_cases.pass_memory import PassMemoryWatchdog, rss_repo
 
 from .drift import refresh_baseline_after_run
 from .models import GenerateError, GenerationIncomplete, TableUpdateResult
+from .script_llm import script_llm_runtime
 from .wiring import _paths, _script_caps_budget, build_suggestion_store, read_run_script
 
 
@@ -159,6 +160,7 @@ async def create_and_generate(
     on_stage: Callable[[str], None] | None = None,
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
+    script_llm: ScriptLlmConfig | None = None,
 ) -> None:
     """Run the WHOLE task creation under one memory watchdog.
 
@@ -182,6 +184,7 @@ async def create_and_generate(
             on_stage=on_stage,
             validation_config=validation_config,
             entity_dates=entity_dates,
+            script_llm=script_llm,
         )
     finally:
         watchdog.stop()
@@ -199,6 +202,7 @@ async def _create_and_generate(
     on_stage: Callable[[str], None] | None = None,
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
+    script_llm: ScriptLlmConfig | None = None,
 ) -> None:
     """Write the prompt + active-run pointer, then generate the script + the table.
 
@@ -250,6 +254,9 @@ async def _create_and_generate(
         if entity_dates is None:
             # Re-planning an existing task keeps its scope (retry/sync/import).
             entity_dates = pending.entity_dates
+        if script_llm is None:
+            # A retry/import keeps the provider the task was created with.
+            script_llm = pending.script_llm
     # The holdout is resolved and frozen BEFORE the generation turn: sampling
     # reads the instance once, and from the moment the set exists every
     # authoring read through build_runtime excludes those entities. AFTER the
@@ -341,6 +348,7 @@ async def _create_and_generate(
             error=message,
             error_step="generate",
             llm_budget=budget,
+            script_llm=script_llm,
             validation_config=_config_dict(validation_config),
             entity_dates=entity_dates,
         )
@@ -362,6 +370,7 @@ async def _create_and_generate(
         status=RunStatus.PLANNED,
         snapshot_dir=str(run_path),
         llm_budget=budget,
+        script_llm=script_llm,
         validation_config=_config_dict(validation_config),
         entity_dates=entity_dates,
     )
@@ -591,7 +600,7 @@ async def generate_predictions(
         segmentation_repository=runtime.segmentation_repository,
         url_fetcher=runtime.url_fetcher,
         suggestion_store=build_suggestion_store(url),
-        llm_runtime=PydanticAiLlmRuntime(runtime.llm),
+        llm_runtime=script_llm_runtime(url, manifest, fallback_llm=runtime.llm),
         default_language=DUMMY_LANGUAGE,
         template_labels=runtime.template_labels,
         translation_port=runtime.translation_port,

@@ -570,7 +570,6 @@ def _change_table(state: dict[str, Any]) -> None:
                   <span class="sub-value-label">Context</span>
                   <div v-if="c.context_html" class="subs-context" v-html="c.context_html"></div>
                   <div v-else class="subs-context">{{ c.context }}</div>
-                  <div v-if="c.context_note" class="sub-item-context-note">{{ c.context_note }}</div>
                 </div>
                 <!-- A test-set row is display-only but still needs its guidance:
                      it never reads "not independently applicable", it explains

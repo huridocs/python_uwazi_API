@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmPrice
 from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus
+from uwazi_admin_agent.domain.script_llm import OPENCODE_GO, ScriptLlmConfig
 from uwazi_admin_agent.domain.validation import (
     VALIDATION_CUSTOM,
     ValidationConfig,
@@ -62,6 +63,25 @@ def test_a_manifests_recipe_round_trips_through_plain_data() -> None:
     assert restored == _config()
     # The sample's MEMBERS travel, so a retry scores the same population.
     assert restored is not None and restored.shared_ids == ["rec-1", "rec-2"]
+
+
+def test_the_script_llm_choice_round_trips_without_its_key() -> None:
+    """A retry learns which provider to rebuild, never the key itself."""
+    manifest = MigrationManifest(
+        run_id="run-3",
+        created_at=NOW,
+        prompt="p",
+        script="",
+        script_llm=ScriptLlmConfig(provider=OPENCODE_GO, model="deepseek-v4.1-flash", api_key="oc_sk_secret"),
+    )
+
+    serialized = manifest.model_dump_json()
+    assert "oc_sk_secret" not in serialized
+    restored = MigrationManifest.model_validate_json(serialized)
+    assert restored.script_llm is not None
+    assert restored.script_llm.provider == OPENCODE_GO
+    assert restored.script_llm.model == "deepseek-v4.1-flash"
+    assert restored.script_llm.api_key == ""
 
 
 def test_a_generation_failure_still_records_the_settings() -> None:

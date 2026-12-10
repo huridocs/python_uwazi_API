@@ -117,6 +117,12 @@ built records a warning on the manifest, which the review page reports — silen
 read
 as "the validation table is broken".
 
+The optional custom script-LLM provider (the wizard's advanced option) is
+recorded there too (`script_llm`): provider and model only. Its API key is kept
+in an owner-only file under the instance's `llm_keys/`, never in the manifest,
+and the planning, validation and table-refresh passes rebuild that runtime
+from it.
+
 ## Runs table
 
 Creation time, newest first, is the default order. `list_runs` keeps the store's

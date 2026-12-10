@@ -15,6 +15,7 @@ from uwazi_admin_agent.domain.plan_intent import PlanOutcome
 from uwazi_admin_agent.domain.review_refresh import (
     ReconciliationSummary,
 )
+from uwazi_admin_agent.domain.script_llm import ScriptLlmConfig
 from uwazi_admin_agent.domain.snapshot import EntityIdentity
 
 
@@ -78,6 +79,7 @@ class RunDetail:
     # still hands its settings on.
     llm_budget: LlmBudget | None = None
     validation_config: Any | None = None
+    script_llm: ScriptLlmConfig | None = None
     entity_dates: Any | None = None
 
 

@@ -10,7 +10,7 @@ from loguru import logger
 from nicegui import background_tasks, context, ui
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
-from uwazi_admin_agent.domain.context_highlight import build_context_highlight, suggestion_context_note
+from uwazi_admin_agent.domain.context_highlight import build_context_highlight
 from uwazi_admin_agent.domain.prompt_revision import SuggestionCorrection
 from uwazi_admin_agent.domain.relationship_values import (
     RELATIONSHIP_TYPE,
@@ -795,24 +795,17 @@ def _entity_context_label(
     text: str,
     values: list[Any],
     classes: str,
-    *,
-    proposed: Any = None,
 ) -> None:
     """The evidence passage with its value(s) highlighted (the window keeps it whole).
 
     The pure highlighter escapes the text before inserting its own ``<mark>``
     tags, so ``ui.html`` only ever renders our markup plus escaped user text.
-    When the proposal cannot be located even with spacing-tolerant matching, a
-    caveat says so instead of leaving the passage silently unmarked.
     """
     ui.label(label).classes("text-caption text-grey-7")
     highlighted = build_context_highlight(text, values, window_chars=None)
     ui.html(highlighted.html).classes(f"uw-context {classes}").style(
         "white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word"
     )
-    note = suggestion_context_note(highlighted, proposed)
-    if note:
-        ui.label(note).classes("text-caption text-grey-7")
 
 
 # The rows that show a value the operator can judge as WRONG: a property write,
@@ -947,7 +940,9 @@ def _entity_suggestions(
                             ui.label("Test set — scored, never applied").classes("text-caption text-purple-7")
                 with ui.row().classes("items-center no-wrap gap-1"):
                     ui.badge(match_label(suggestion.match)).props(f"color={MATCH_COLORS[match_label(suggestion.match)]}")
-                    ui.badge(sub_status_label(suggestion.status)).props(f"color={sub_status_color(suggestion.status)}")
+                    status_label = sub_status_label(suggestion.status)
+                    if status_label:
+                        ui.badge(status_label).props(f"color={sub_status_color(suggestion.status)}")
                     if _suggestion_is_runnable(suggestion) and is_selectable(suggestion.op):
                         ui.button(
                             icon="play_arrow",
@@ -998,7 +993,6 @@ def _entity_suggestions(
                         suggestion.context,
                         [suggestion.proposed_value, suggestion.current_value],
                         "text-body2 text-grey-7",
-                        proposed=suggestion.proposed_value,
                     )
                 if suggestion.proposed_value and not suggestion.is_validation:
                     _entity_value_label(
@@ -1098,7 +1092,6 @@ def _entity_suggestions(
                         suggestion.context,
                         [suggestion.proposed_value, suggestion.current_value],
                         "text-body2 text-grey-7",
-                        proposed=suggestion.proposed_value,
                     )
                 if suggestion.is_validation:
                     _entity_value_label(

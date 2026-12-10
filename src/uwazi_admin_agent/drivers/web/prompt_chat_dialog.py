@@ -78,7 +78,9 @@ from uwazi_admin_agent.domain.prompt_chat import (
     apply_compaction,
     build_compaction_input,
     build_final_prompt_from_chat,
+    discard_message,
     mark_prompts_applied,
+    pending_prompt_count,
     reconstruct_chat,
 )
 from uwazi_admin_agent.domain.prompt_revision import (
@@ -256,6 +258,7 @@ def prompt_chat_dialog(
 
     with context.client.layout:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-3xl uw-dialog").props("style=height:85dvh"):
+            state["_dialog"] = dialog
             with ui.column().classes("w-full h-full items-stretch no-wrap"):
                 modal_header(dialog, f"Fix prompt — {run_id}" if correction is not None else f"Prompt — {run_id}")
                 scroll = ui.scroll_area().classes("w-full grow")
@@ -332,32 +335,57 @@ def _add_prompt_bubble(
     One bubble per prompt (never one bubble holding the whole conversation), so
     the operator can point at the exact request they wrote. The badge says
     whether that prompt is already part of the script ("Applied") or is still
-    waiting for the Run button ("Not run yet"). The returned handle lets a
+    waiting for the Run button ("Not run yet"). A PENDING bubble also carries a
+    remove button: an unexecuted prompt is just a message in the chat, so the
+    operator can drop it after changing their mind. The returned handle lets a
     successful Run flip the badge in place.
     """
+    handle: dict[str, Any] = {
+        "root": None,
+        "status": None,
+        "status_value": status,
+        "remove": None,
+        "message": None,
+        "understanding": None,
+    }
     with state["_client"]:
         with state["_messages"]:
             with ui.column().classes("w-full gap-0") as root:
+                handle["root"] = root
                 with ui.row().classes("items-center gap-2 q-ml-sm no-wrap"):
                     ui.label(label).classes("text-caption text-weight-medium")
-                    badge = ui.badge(
+                    handle["status"] = ui.badge(
                         _PROMPT_STATUS_TEXT[status],
                         color=_PROMPT_STATUS_COLOR[status],
                     ).props("rounded")
                     if stamp:
                         ui.label(stamp).classes("text-caption text-grey-6")
+                    if status is ChatPromptStatus.PENDING:
+                        handle["remove"] = (
+                            ui.button(icon="delete_outline", on_click=lambda: _remove_prompt(state, handle))
+                            .props("flat dense round size=sm")
+                            .tooltip("Remove this prompt")
+                        )
                 ui.chat_message(text=text, sent=False).classes(PROMPT_BUBBLE_CLASS)
-    return {"root": root, "status": badge, "status_value": status}
+    return handle
 
 
 def _set_bubble_status(state: dict[str, Any], handle: dict[str, Any], status: ChatPromptStatus) -> None:
     """Flip one prompt bubble's run-status badge (in place)."""
     handle["status_value"] = status
     badge = handle.get("status")
-    if badge is not None and not badge.is_deleted:
-        with state["_client"]:
+    remove = handle.get("remove")
+    badge_alive = badge is not None and not badge.is_deleted
+    remove_alive = remove is not None and not remove.is_deleted
+    if not (badge_alive or remove_alive):
+        return
+    with state["_client"]:
+        if badge_alive:
             badge.set_text(_PROMPT_STATUS_TEXT[status])
             badge.set_background_color(_PROMPT_STATUS_COLOR[status])
+        # Once the Run applied the prompt, it is no longer discardable.
+        if status is ChatPromptStatus.APPLIED and remove_alive:
+            remove.delete()
 
 
 def _delete_bubble(state: dict[str, Any], handle: dict[str, Any] | None) -> None:
@@ -366,6 +394,77 @@ def _delete_bubble(state: dict[str, Any], handle: dict[str, Any] | None) -> None
     if root is not None and not root.is_deleted:
         with state["_client"]:
             root.delete()
+
+
+def _close_questions(state: dict[str, Any]) -> None:
+    """Close the clarifications modal, if it is open (a discarded prompt has none)."""
+    dialog = state.get("_questions_dialog")
+    if dialog is not None and not dialog.is_deleted:
+        dialog.close()
+
+
+def _close_dialog(state: dict[str, Any]) -> None:
+    """Close the prompt modal once the Run starts (the tasks table shows it running)."""
+    dialog = state.get("_dialog")
+    if dialog is not None and not dialog.is_deleted:
+        with state.get("_client"):
+            dialog.close()
+
+
+def _reindex_pending(state: dict[str, Any]) -> None:
+    """Point ``_pending_index`` at the pending bubble's message after a removal.
+
+    Removing an EARLIER bubble shifts every later history index, so the stored
+    index cannot be trusted; the pending message is found by identity instead.
+    A ``skipped`` request (no pending request text) stays unindexed.
+    """
+    pending = state.get("_pending_bubble")
+    if pending is None or state.get("_pending_request") is None:
+        return
+    message = pending.get("message")
+    state["_pending_index"] = next(
+        (index for index, item in enumerate(state["history"]) if item is message),
+        None,
+    )
+
+
+def _set_removals_enabled(state: dict[str, Any], enabled: bool) -> None:
+    """Enable/disable the remove buttons while a turn or a Run is in flight."""
+    for handle in state.get("_unrun_bubbles", []):
+        button = handle.get("remove")
+        if button is not None and not button.is_deleted:
+            with state.get("_client"):
+                button.enable() if enabled else button.disable()
+
+
+def _remove_prompt(state: dict[str, Any], handle: dict[str, Any]) -> None:
+    """Discard ONE not-yet-applied prompt and the understanding it produced.
+
+    Only pending prompts are removable: a successful Run deletes the button.
+    The history is the source of truth, so the message is dropped from it
+    first (by identity, never by text), then the bubble, the pending
+    bookkeeping and the Run button follow.
+    """
+    if state["busy"]:
+        ui.notify("Wait for the current step to finish", type="warning")
+        return
+    message = handle.get("message")
+    understanding = handle.get("understanding")
+    follow_up = understanding.get("message") if understanding else None
+    if message is not None:
+        state["history"] = discard_message(state["history"], message, follow_up)
+    if understanding is not None:
+        _delete_bubble(state, {"root": understanding.get("root")})
+    if state.get("_pending_bubble") is handle:
+        state["_pending_index"] = None
+        state["_pending_request"] = None
+        state["_pending_bubble"] = None
+        _close_questions(state)
+    state["_unrun_bubbles"] = [item for item in state.get("_unrun_bubbles", []) if item is not handle]
+    _delete_bubble(state, handle)
+    _reindex_pending(state)
+    state["dirty"] = pending_prompt_count(state["history"]) > 0
+    _refresh_run_button(state)
 
 
 def _initial_bubbles(
@@ -481,11 +580,26 @@ def _render_corrections_card(state: dict[str, Any]) -> None:
                 )
                 with ui.row().classes("w-full justify-end"):
                     ui.button(
+                        "Discard",
+                        icon="delete_outline",
+                        on_click=lambda: _discard_corrections(state, card),
+                    ).props("flat no-caps").classes("uw-btn-ghost")
+                    ui.button(
                         "Add all fixes to the prompt",
                         icon="construction",
                         on_click=lambda: _send_corrections(state, explanation, card),
                     ).props("unelevated no-caps color=negative")
     state["_correction_cards"].append(card)
+
+
+def _discard_corrections(state: dict[str, Any], card: Any) -> None:
+    """Drop every flagged fix without sending them (the operator changed their mind)."""
+    with state["_client"]:
+        if not card.is_deleted:
+            card.delete()
+    state["corrections"] = []
+    state["_correction_cards"] = [item for item in state.get("_correction_cards", []) if item is not card]
+    _store_pending_corrections(state["_client"], state["run_id"], [])
 
 
 def _send_corrections(
@@ -547,6 +661,7 @@ def _submit_request(state: dict[str, Any], request: str) -> None:
     state["_pending_index"] = len(state["history"]) - 1
     state["_pending_request"] = request
     handle = _add_prompt_bubble(state, request, stamp, status=ChatPromptStatus.PENDING)
+    handle["message"] = state["history"][-1]
     state["_pending_bubble"] = handle
     state["_unrun_bubbles"].append(handle)
     state["dirty"] = True
@@ -585,36 +700,40 @@ async def _do_clarify(state: dict[str, Any], prompt: str) -> None:
     _set_busy(state, False)
     summary = (understanding.summary or "").strip()
     if summary or understanding.questions:
-        state["history"].append(
-            ChatMessage(
-                role=ChatRole.ASSISTANT,
-                text=summary,
-                stamp=_stamp(),
-                status=ChatPromptStatus.APPLIED,
-                questions=list(understanding.questions),
-            )
+        understanding_message = ChatMessage(
+            role=ChatRole.ASSISTANT,
+            text=summary,
+            stamp=_stamp(),
+            status=ChatPromptStatus.APPLIED,
+            questions=list(understanding.questions),
         )
-        _add_understanding_bubble(state, summary, understanding.questions)
+        state["history"].append(understanding_message)
+        root = _add_understanding_bubble(state, summary, understanding.questions)
+        pending = state.get("_pending_bubble")
+        if pending is not None:
+            # Attached so discarding the prompt also drops its read-back.
+            pending["understanding"] = {"message": understanding_message, "root": root}
     if understanding.questions:
         _open_questions_dialog(state, understanding.questions)
 
 
-def _add_understanding_bubble(state: dict[str, Any], summary: str, questions: list[Any]) -> None:
+def _add_understanding_bubble(state: dict[str, Any], summary: str, questions: list[Any]) -> Any:
     """Show what the clarification LLM understood, above its questions.
 
     Display-only context (no status badge): the read-back that catches a misread
     intent. Its text is also in the chat history, so the same words reach the
-    generation LLM.
+    generation LLM. The returned root lets the prompt's discard remove it too.
     """
     with state["_client"]:
         with state["_messages"]:
-            with ui.column().classes("w-full gap-0"):
+            with ui.column().classes("w-full gap-0") as root:
                 with ui.row().classes("items-center gap-2 q-ml-sm no-wrap"):
                     ui.label("Understanding").classes("text-caption text-weight-medium")
                 ui.chat_message(text=summary or "(no summary)", sent=False).classes(PROMPT_BUBBLE_CLASS)
                 for question in questions:
                     ui.label(f"• {question.question}").classes("text-caption text-grey-7 q-ml-md")
     _scroll_to_bottom(state)
+    return root
 
 
 def _open_questions_dialog(state: dict[str, Any], questions: list[Any]) -> None:
@@ -705,15 +824,19 @@ def _update_pending_message(state: dict[str, Any], text: str) -> None:
     if index is None:
         return
     previous = state["history"][index]
-    state["history"][index] = ChatMessage(
+    updated = ChatMessage(
         role=ChatRole.OPERATOR,
         text=text,
         stamp=previous.stamp,
         status=previous.status,
     )
+    state["history"][index] = updated
     previous_handle = state.get("_pending_bubble")
     _delete_bubble(state, previous_handle)
     handle = _add_prompt_bubble(state, text, previous.stamp, status=previous.status)
+    handle["message"] = updated
+    if previous_handle is not None:
+        handle["understanding"] = previous_handle.get("understanding")
     state["_pending_bubble"] = handle
     # Keep the Run button's pending set pointing at the NEW bubble, so a
     # successful Run flips the one that is actually on screen.
@@ -805,15 +928,15 @@ def _replace_chat_with_compaction(state: dict[str, Any], compacted: str) -> None
     state["_pending_index"] = None
     state["_pending_request"] = None
     state["_pending_bubble"] = None
-    state["dirty"] = any(
-        message.role is ChatRole.OPERATOR and message.status is ChatPromptStatus.PENDING for message in history
-    )
+    state["dirty"] = pending_prompt_count(history) > 0
 
     with state.get("_client"):
         messages.clear()
         with messages:
-            for label, text, message_stamp, status in _compacted_bubbles(history):
+            operator_messages = [message for message in history if message.role is ChatRole.OPERATOR]
+            for (label, text, message_stamp, status), message in zip(_compacted_bubbles(history), operator_messages):
                 handle = _add_prompt_bubble(state, text, message_stamp, label=label, status=status)
+                handle["message"] = message
                 if status is ChatPromptStatus.PENDING:
                     state["_unrun_bubbles"].append(handle)
     _scroll_to_bottom(state)
@@ -839,6 +962,7 @@ def _set_busy(state: dict[str, Any], busy: bool, message: str = "") -> None:
     state["busy"] = busy
     _set_send_enabled(state, not busy)
     _set_compact_enabled(state, not busy)
+    _set_removals_enabled(state, not busy)
     _set_run_progress(state, message if busy else "", visible=busy)
     _refresh_run_button(state)
 
@@ -926,6 +1050,7 @@ def _start_run(
     # a client that is already showing the row repaints it, and the page we
     # navigate to reads the claim when it builds.
     _broadcast_run_rows(instance)
+    _close_dialog(state)
     _set_busy(state, True, "Regenerating the script from the chat…")
     _scroll_to_bottom(state)
     # A toast covers the case where the operator is scrolled away from the

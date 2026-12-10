@@ -230,6 +230,27 @@ def mark_prompts_applied(messages: list[ChatMessage]) -> list[ChatMessage]:
     ]
 
 
+def discard_message(
+    messages: list[ChatMessage],
+    target: ChatMessage,
+    follow_up: ChatMessage | None = None,
+) -> list[ChatMessage]:
+    """Return ``messages`` without ``target`` (and optionally its ``follow_up``) (pure).
+
+    Matching is by IDENTITY, never equality: two prompts may carry the same
+    text, and discarding one must not drop the other. ``follow_up`` is the
+    clarification understanding recorded for the discarded request, which is
+    meaningless once its prompt is gone.
+    """
+    dropped = {id(target)} | ({id(follow_up)} if follow_up is not None else set())
+    return [message for message in messages if id(message) not in dropped]
+
+
+def pending_prompt_count(messages: list[ChatMessage]) -> int:
+    """How many operator prompts are written but not folded into a Run (pure)."""
+    return sum(1 for message in messages if message.role is ChatRole.OPERATOR and message.status is ChatPromptStatus.PENDING)
+
+
 def build_compaction_input(messages: list[ChatMessage]) -> str:
     """The text the compaction LLM receives: the WHOLE chat, labeled (pure).
 
@@ -381,8 +402,10 @@ __all__ = [
     "build_compaction_input",
     "build_final_prompt_from_chat",
     "compacted_history",
+    "discard_message",
     "mark_prompts_applied",
     "parse_conversation",
+    "pending_prompt_count",
     "reconstruct_chat",
     "render_chat_message",
 ]

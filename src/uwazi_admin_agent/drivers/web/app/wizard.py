@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any
 
 from nicegui import background_tasks, ui
 
+from uwazi_admin_agent.adapters.script_llm_key_store import save_script_llm_key
 from uwazi_admin_agent.configuration import (
     LLM_ACTIVE_MODEL,
     LLM_PRICE_INPUT_PER_MTOK,
@@ -29,6 +31,12 @@ from uwazi_admin_agent.domain.guided_task import (
 )
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmPrice, with_default_backstops
 from uwazi_admin_agent.domain.prompt_validation import QuestionAnswer, build_final_prompt
+from uwazi_admin_agent.domain.script_llm import (
+    SCRIPT_LLM_PROVIDER_LABELS,
+    SCRIPT_LLM_PROVIDERS,
+    ScriptLlmConfig,
+    script_llm_env,
+)
 from uwazi_admin_agent.domain.validation_note import validation_note_to_user_block
 from uwazi_admin_agent.drivers.web import operation_gate
 
@@ -50,6 +58,7 @@ from uwazi_admin_agent.drivers.web.task_dialogs import (
     enter_advances,
     modal_header,
 )
+from uwazi_agent.llm_catalog import resolve_prices
 
 from .broadcast import _broadcast_rows
 from .guided_form import build_guided_step, ensure_guided_form, start_guided_flow
@@ -961,6 +970,35 @@ def _wizard_step_caps(state: dict[str, Any], stepper: Any, dialog: Any) -> None:
                 ui.label("A typical summary-style task over a few hundred items costs well under a dollar.").classes(
                     "text-body2 text-grey-7 q-mt-sm"
                 )
+                with ui.expansion(
+                    "Advanced: use a different provider for the script's AI calls",
+                    icon="tune",
+                ).classes("w-full q-mt-md"):
+                    ui.label(
+                        "Leave the model empty to use the application's default provider. When set, every "
+                        "llm_complete/llm_map call the generated script makes is billed to this provider and key."
+                    ).classes("text-body2 text-grey-7")
+                    state["_caps_llm_provider"] = ui.select(
+                        SCRIPT_LLM_PROVIDER_LABELS,
+                        value=SCRIPT_LLM_PROVIDERS[0],
+                        label="Provider",
+                    ).classes("w-full")
+                    state["_caps_llm_model"] = ui.input(
+                        "Model",
+                        placeholder="e.g. deepseek-v4.1-flash",
+                    ).classes("w-full")
+                    state["_caps_llm_api_key"] = ui.input(
+                        "API key",
+                        password=True,
+                        password_toggle_button=True,
+                    ).classes("w-full")
+                    with ui.row().classes("items-center gap-2"):
+                        ui.button(
+                            "Test provider",
+                            icon="network_check",
+                            on_click=lambda: _test_script_llm(state),
+                        ).props("outline no-caps")
+                        state["_caps_llm_test_result"] = ui.label().classes("text-body2 text-grey-7")
         ui.label(
             "The next step's AI check is informed by this allowance: the LLM tailors its "
             "questions (and its restatement) to what the task can actually afford."
@@ -983,6 +1021,57 @@ def _sync_caps_fields(state: dict[str, Any]) -> None:
     if fields is None or fields.is_deleted:
         return
     fields.set_visibility(bool(getattr(checkbox, "value", False)))
+
+
+def _wizard_script_llm(state: dict[str, Any]) -> ScriptLlmConfig | None:
+    """The advanced provider choice, or None when the default provider is used (pure-ish).
+
+    A blank model means "no override": the application's ``LLM_PROVIDER`` stays
+    in charge of the script's calls. The API key rides on the returned config in
+    memory only (it is excluded from serialization).
+    """
+    provider_widget = state.get("_caps_llm_provider")
+    model_widget = state.get("_caps_llm_model")
+    key_widget = state.get("_caps_llm_api_key")
+    provider = str(getattr(provider_widget, "value", "") or SCRIPT_LLM_PROVIDERS[0])
+    model = str(getattr(model_widget, "value", "") or "").strip()
+    if not model:
+        return None
+    api_key = str(getattr(key_widget, "value", "") or "").strip()
+    return ScriptLlmConfig(provider=provider, model=model, api_key=api_key)
+
+
+async def _test_script_llm(state: dict[str, Any]) -> None:
+    """Ask the chosen provider a one-word question and report the answer.
+
+    The same adapter the script will use is built from the same environment
+    mapping, so a green test proves the provider endpoint, model id and key
+    together. Nothing is saved: the key is written only when the task is
+    generated.
+    """
+    result = state.get("_caps_llm_test_result")
+    config = _wizard_script_llm(state)
+    if config is None or not config.api_key:
+        if result is not None:
+            result.set_text("Enter a model and an API key first.")
+        return
+    if result is not None:
+        result.set_text("Testing the provider…")
+    try:
+        from uwazi_admin_agent.adapters.pydantic_ai_runtime import PydanticAiLlmRuntime
+        from uwazi_agent.adapters.llm.factory import build_llm
+
+        runtime = PydanticAiLlmRuntime(build_llm(provider=config.provider, env=script_llm_env(config)))
+        reply = await runtime.complete("Reply with the single word OK.", "ping")
+    except Exception as exc:  # noqa: BLE001 — the operator needs the provider's own error
+        if result is not None:
+            result.set_text(f"Provider test failed: {exc}")
+        ui.notify("The provider did not answer", type="negative", multi_line=True)
+        return
+    answer = (reply.output or "").strip()[:80]
+    if result is not None:
+        result.set_text(f"Provider answered: {answer or '(empty reply)'}")
+    ui.notify("The provider and key work", type="positive")
 
 
 def _wizard_caps_back(state: dict[str, Any]) -> None:
@@ -1038,6 +1127,9 @@ def _render_generate_settings(state: dict[str, Any]) -> None:
             ui.label("AI allowance: none — the task must compute its values from the data itself").classes(
                 "text-body2 text-grey-8"
             )
+        custom_llm = _wizard_script_llm(state)
+        if custom_llm is not None:
+            ui.label(f"Script AI provider: {custom_llm.label()}").classes("text-body2 text-grey-8")
         scope = _wizard_date_scope(state)
         if scope is None:
             ui.label("Entity dates: any date").classes("text-body2 text-grey-8")
@@ -1065,6 +1157,7 @@ def _start_generation(
     budget: LlmBudget | None = None,
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
+    script_llm: ScriptLlmConfig | None = None,
 ) -> None:
     """Register the in-flight placeholder + notification and launch generation.
 
@@ -1101,6 +1194,7 @@ def _start_generation(
             notification,
             validation_config,
             entity_dates,
+            script_llm,
         ),
         name=f"generate {name}",
     )
@@ -1115,6 +1209,10 @@ def _wizard_generate(state: dict[str, Any], dialog: Any) -> None:
     # Sync the display one last time so what the operator saw is what is sent.
     _refresh_generate_prompt(state)
     budget = _wizard_budget(state)
+    script_llm = _wizard_script_llm(state)
+    if script_llm is not None and not script_llm.api_key:
+        ui.notify("Enter the API key for the selected provider, or clear the model to use the default.", type="warning")
+        return
     final_prompt = state.get("final_prompt") or prompt
     dialog.close()
     _confirm_generation(
@@ -1124,12 +1222,26 @@ def _wizard_generate(state: dict[str, Any], dialog: Any) -> None:
         budget,
         validation_config=_wizard_validation_config(state),
         entity_dates=_wizard_date_scope(state),
+        script_llm=script_llm,
     )
 
 
-def _script_caps_model() -> str:
-    """The active ``<provider>/<model>`` label behind the script's LLM caps."""
-    return LLM_ACTIVE_MODEL
+def _script_caps_model(state: dict[str, Any]) -> str:
+    """The ``<provider>/<model>`` label behind the script's LLM caps."""
+    config = _wizard_script_llm(state)
+    return config.label() if config is not None else LLM_ACTIVE_MODEL
+
+
+def _script_caps_price(state: dict[str, Any]) -> tuple[float, float]:
+    """``(input, output)`` per-MTok price for the script's LLM calls (pure-ish).
+
+    The custom provider's catalog price applies (an unknown model stays
+    unpriced unless ``LLM_PRICE_*`` is set, exactly like the default path).
+    """
+    config = _wizard_script_llm(state)
+    if config is None:
+        return LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK
+    return resolve_prices(config.provider_spec(), config.model, os.environ)
 
 
 def _wizard_budget(state: dict[str, Any]) -> LlmBudget:
@@ -1155,13 +1267,14 @@ def _wizard_budget(state: dict[str, Any]) -> LlmBudget:
         default_cost=PREDICTION_DEFAULT_MAX_COST,
         default_requests=PREDICTION_DEFAULT_MAX_REQUESTS,
     )
+    input_per_mtok, output_per_mtok = _script_caps_price(state)
     return LlmBudget(
         max_cost=max_cost,
         max_requests=max_requests,
         price=LlmPrice(
-            model=_script_caps_model(),
-            input_per_mtok=LLM_PRICE_INPUT_PER_MTOK,
-            output_per_mtok=LLM_PRICE_OUTPUT_PER_MTOK,
+            model=_script_caps_model(state),
+            input_per_mtok=input_per_mtok,
+            output_per_mtok=output_per_mtok,
         ),
     )
 
@@ -1182,6 +1295,7 @@ def _confirm_generation(
     budget: LlmBudget,
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
+    script_llm: ScriptLlmConfig | None = None,
 ) -> None:
     """A plain go/no-go confirm, then launch generation.
 
@@ -1201,6 +1315,10 @@ def _confirm_generation(
     if credentials is None:
         ui.notify("Not logged in to Uwazi — log in again", type="negative")
         return
+    if script_llm is not None and script_llm.api_key:
+        # The manifest keeps only provider/model; the key is an owner-only file
+        # the later planning/validation passes reload.
+        save_script_llm_key(instance, script_llm, script_llm.api_key)
     _start_generation(
         name,
         prompt,
@@ -1211,6 +1329,7 @@ def _confirm_generation(
         budget=budget,
         validation_config=validation_config,
         entity_dates=entity_dates,
+        script_llm=script_llm,
     )
 
 
@@ -1225,6 +1344,7 @@ async def _do_generate(
     notification: Any = None,
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
+    script_llm: ScriptLlmConfig | None = None,
 ) -> None:
     def _on_stage(stage: str) -> None:
         """Publish the generation stage on the run's claim.
@@ -1252,6 +1372,7 @@ async def _do_generate(
                 on_stage=_on_stage,
                 validation_config=validation_config,
                 entity_dates=entity_dates,
+                script_llm=script_llm,
             ),
         )
         _broadcast_notify(

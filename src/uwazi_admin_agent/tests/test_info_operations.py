@@ -207,6 +207,7 @@ def test_operation_row_renders_info_without_actions_or_selection() -> None:
     # The parent is not a suboperation: only the detail line is rendered.
     assert [sub["label"] for sub in payload["subs"]] == ["A detail line"]
     assert payload["subs"][0]["is_info"] is True
+    assert payload["subs"][0]["status"] == ""
     assert payload["subs"][0]["selectable"] is False
     assert payload["subs"][0]["checked"] is False
 

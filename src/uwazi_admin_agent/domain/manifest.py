@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from uwazi_admin_agent.domain.deleted_file import DeletedFile
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
+from uwazi_admin_agent.domain.script_llm import ScriptLlmConfig
 from uwazi_admin_agent.domain.snapshot import EntityIdentity
 
 
@@ -217,6 +218,16 @@ class MigrationManifest(BaseModel):
             "task creation, so a retry carries the same allowance even when "
             "the run never reached a planning pass (the pass row that holds the budget is "
             "written by the planning pass itself, so a generation failure used to lose it)."
+        ),
+    )
+    script_llm: ScriptLlmConfig | None = Field(
+        default=None,
+        description=(
+            "The provider/model the generated script's own llm_complete/llm_map calls use, "
+            "chosen in the wizard's advanced option. The API key is NOT stored here (it is "
+            "excluded from serialization and kept in an owner-only file); this records only "
+            "which runtime a retry or a later pass must rebuild. None = the application's "
+            "default LLM provider."
         ),
     )
     validation_config: dict[str, Any] | None = Field(

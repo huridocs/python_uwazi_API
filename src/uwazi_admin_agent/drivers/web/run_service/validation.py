@@ -17,7 +17,6 @@ from typing import Any
 
 from loguru import logger
 
-from uwazi_admin_agent.adapters.pydantic_ai_runtime import PydanticAiLlmRuntime
 from uwazi_admin_agent.adapters.validation_store import ValidationStore
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.suggestion import SuggestionFilter
@@ -36,6 +35,7 @@ from uwazi_admin_agent.use_cases.generate_validation_selector_use_case import (
 )
 from uwazi_admin_agent.use_cases.validation_sampling import resolve_validation_set
 
+from .script_llm import script_llm_runtime
 from .wiring import _paths, build_suggestion_store, read_run_script
 
 
@@ -153,6 +153,7 @@ async def evaluate_run(url: str, run_id: str, user: str, password: str) -> Valid
     script = read_run_script(url, run_id)
     # RAW ports on purpose: the evaluation pass must read the holdout entities.
     runtime = build_runtime(user=user, password=password, url=url)
+    manifest = runtime.backup_store.load_manifest(run_id)
     use_case = ValidationEvaluationUseCase(
         entity_api=runtime.entity_api,
         entity_repository=runtime.entity_repository,
@@ -165,12 +166,12 @@ async def evaluate_run(url: str, run_id: str, user: str, password: str) -> Valid
         # planning pass binds them — under the run's APPROVED budget, so the
         # measured pass is the pass the operator will run. Without this every
         # LLM-driven row recorded ``skipped`` and the score was 0.
-        llm_runtime=PydanticAiLlmRuntime(runtime.llm),
+        llm_runtime=script_llm_runtime(url, manifest, fallback_llm=runtime.llm),
         llm_cache=runtime.file_cache,
         llm_budget=_run_budget(url, run_id),
         template_labels=runtime.template_labels,
         # The scored population is the task's population: keep its date scope.
-        entity_dates=runtime.backup_store.load_manifest(run_id).entity_dates,
+        entity_dates=manifest.entity_dates,
     )
     score = await use_case.evaluate(
         script,

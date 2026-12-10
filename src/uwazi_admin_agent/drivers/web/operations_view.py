@@ -454,7 +454,9 @@ def suboperation_row(
     ``titles`` maps related-entity sharedIds to titles so a relationship row
     reads as the target entities — the same map the entity window uses.
     """
-    status_label = sub_status_label(sub.status)
+    # An info row reports a result; it is not work with a lifecycle state, so
+    # it carries no status badge at all (its parent is status-hidden too).
+    status_label = "" if sub.op == INFO_OP else sub_status_label(sub.status)
     status_color = sub_status_color(sub.status)
     if sub.is_validation:
         # Holdout evidence is neither work nor a result of a write: its badge

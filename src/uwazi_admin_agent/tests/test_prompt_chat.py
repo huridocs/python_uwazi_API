@@ -16,8 +16,10 @@ from uwazi_admin_agent.domain.prompt_chat import (
     append_operator_note,
     build_chat_history,
     build_final_prompt_from_chat,
+    discard_message,
     mark_prompts_applied,
     parse_conversation,
+    pending_prompt_count,
     reconstruct_chat,
     render_chat_message,
 )
@@ -389,3 +391,38 @@ def test_prepare_task_remark_continues_an_existing_conversation() -> None:
 def test_blank_prepare_task_remark_keeps_the_existing_prompt() -> None:
     assert append_operator_note(ORIGINAL, None, "   ") == ORIGINAL
     assert append_operator_note(ORIGINAL, "validated text", "") == "validated text"
+
+
+def test_discarding_a_prompt_drops_it_and_its_understanding_by_identity() -> None:
+    """Two prompts may carry the same text: only the discarded OBJECT goes."""
+    prompt = _operator("set the reference")
+    understanding = ChatMessage(role=ChatRole.ASSISTANT, text="Understood.")
+    duplicate = _operator("set the reference")
+    history = [_original(), prompt, understanding, duplicate]
+
+    kept = discard_message(history, prompt, understanding)
+
+    assert len(kept) == 2
+    assert all(item is not prompt for item in kept)
+    assert all(item is not understanding for item in kept)
+    assert kept[1] is duplicate
+
+
+def test_discarding_a_prompt_keeps_the_rest_of_the_conversation_in_order() -> None:
+    first = _operator("first")
+    second = _operator("second")
+
+    assert discard_message([_original(), first, second], first) == [_original(), second]
+
+
+def test_pending_prompt_count_counts_only_unrun_operator_prompts() -> None:
+    applied = ChatMessage(role=ChatRole.OPERATOR, text="applied", status=ChatPromptStatus.APPLIED)
+    history = [
+        _original(),
+        _operator("pending"),
+        applied,
+        ChatMessage(role=ChatRole.ASSISTANT, text="Understood."),
+    ]
+
+    assert pending_prompt_count(history) == 1
+    assert pending_prompt_count([]) == 0
