@@ -33,6 +33,8 @@ def _config() -> ValidationConfig:
         property_name="states",
         property_type="relationship",
         template_names=["Recommendation"],
+        entity_scope="filter",
+        scope_filter="court is Kigali",
         sample_size=12,
         selector_code="result = ['rec-1']",
         selector_explanation="the 2024 recommendations",

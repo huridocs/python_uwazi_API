@@ -122,14 +122,18 @@ def catalog_labels(ids_by_label: dict[str, str]) -> list[str]:
     """The picker option list for a thesaurus: ONE label per value id, in the
     map's own order. A grouped thesaurus maps both ``"Child"`` and
     ``"Group: Child"`` to one id; the qualified (``": "``) form is the label
-    emitted, at the position of the id's first appearance."""
+    emitted, at the position of the id's first appearance.
+
+    The map may carry SEVERAL locales (the lookup merges them so a translated
+    stored value resolves): the FIRST qualified spelling wins, so the adapter's
+    primary language labels the picker instead of the last language merged."""
     order: list[str] = []
     label_by_id: dict[str, str] = {}
     for label, value_id in ids_by_label.items():
         if value_id not in label_by_id:
             order.append(value_id)
             label_by_id[value_id] = label
-        elif ": " in label:
+        elif ": " in label and ": " not in label_by_id[value_id]:
             label_by_id[value_id] = label
     return [label_by_id[value_id] for value_id in order]
 
@@ -192,6 +196,102 @@ def select_value_envelope(
     return [{"value": thesaurus_id} for thesaurus_id in selected_ids]
 
 
+def select_value_entries(value: Any) -> list[tuple[str, str | None, str | None]]:
+    """``(label, uuid, group)`` triples for a select/multiselect proposal value.
+
+    The apply path needs more than the rendered labels: a proposal that came
+    back in Uwazi's stored shape carries the thesaurus UUID (authoritative) and,
+    for a GROUPED value, the group's label in ``parent``. Keeping both lets the
+    resolver use the UUID when it is known and qualify the label with its group
+    when two groups share a child name. Accepted shapes are the ones
+    :func:`labels_of` accepts (``["A"]``, ``[{"value": "uuid", "label": "A"}]``,
+    a bare string) plus the grouped entry
+    ``{"label": "Child", "parent": {"label": "Group"}}``.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (str, dict)):
+        items = [value]
+    elif isinstance(value, (list, tuple, set)):
+        items = value
+    else:
+        items = []
+    entries: list[tuple[str, str | None, str | None]] = []
+    seen: set[tuple[str, str | None, str | None]] = set()
+    for item in items:
+        uuid: str | None = None
+        group: str | None = None
+        if isinstance(item, dict):
+            raw_uuid = item.get("value")
+            uuid = str(raw_uuid).strip() if isinstance(raw_uuid, str) and raw_uuid.strip() else None
+            raw_label = item.get("label", raw_uuid)
+            parent = item.get("parent")
+            if isinstance(parent, dict):
+                group = str(parent.get("label") or "").strip() or None
+        else:
+            raw_label = item
+        label = str(raw_label).strip() if raw_label is not None else ""
+        if not label and uuid:
+            label = uuid
+        if not label:
+            continue
+        key = (label, uuid, group)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append((label, uuid, group))
+    return entries
+
+
+def resolve_select_entries(
+    entries: list[tuple[str, str | None, str | None]],
+    ids_by_label: dict[str, str],
+) -> tuple[list[str], list[str]]:
+    """Resolve ``(label, uuid, group)`` entries to thesaurus ids (pure).
+
+    Returns ``(ids, unknown_labels)``. A UUID the instance knows wins (the
+    stored shape's authoritative identifier); otherwise the candidates are
+    tried most-specific first: the group-qualified ``"Group: Child"`` key, the
+    bare label, the ``"Group::Child"`` spelling Uwazi's dataframe format uses,
+    and the unqualified child part of a ``"Group: Child"`` string. Ids are
+    de-duplicated in input order. Unknown labels are RETURNED, not raised: the
+    apply pass refuses only the rows that carry them instead of aborting every
+    other row of the run.
+    """
+    known_ids = set(ids_by_label.values())
+    resolved: list[str] = []
+    unknown: list[str] = []
+    seen: set[str] = set()
+    for label, uuid, group in entries:
+        candidates: list[str] = []
+        if uuid:
+            candidates.append(uuid)
+        if group and label:
+            candidates.append(f"{group}: {label}")
+        if label:
+            candidates.append(label)
+            if "::" in label:
+                candidates.append(label.replace("::", ": "))
+            if ": " in label:
+                candidates.append(label.partition(": ")[2])
+        value_id: str | None = None
+        for candidate in candidates:
+            if candidate in ids_by_label:
+                value_id = ids_by_label[candidate]
+                break
+        if value_id is None:
+            value_id = next((candidate for candidate in candidates if candidate in known_ids), None)
+        if value_id is None:
+            if label not in unknown:
+                unknown.append(label)
+            continue
+        if value_id in seen:
+            continue
+        seen.add(value_id)
+        resolved.append(value_id)
+    return resolved, unknown
+
+
 class UnknownThesaurusValue(ValueError):
     def __init__(self, property_name: str, label: str) -> None:
         super().__init__(f"thesaurus value {label!r} of property {property_name!r} does not exist on the instance")
@@ -207,6 +307,8 @@ __all__ = [
     "catalog_labels",
     "effective_selection",
     "labels_of",
+    "resolve_select_entries",
+    "select_value_entries",
     "select_value_envelope",
     "unpredicted_values",
     "value_decisions",

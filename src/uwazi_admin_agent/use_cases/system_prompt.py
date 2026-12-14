@@ -154,6 +154,14 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
           ...]` to match unset OR those labels. This is the ONLY way to express
           "is empty" — there is no other empty operator, so do NOT try to
           detect unset values by post-filtering a `by_template` scan.
+          SPECIAL VALUE `"any"`: the server-side "HAS a value" operator —
+          `values=["any"]` matches every entity where the property is set.
+          It narrows the population BEFORE the 10000-entity cap, so it is how
+          you fetch "the ones already carrying a value" without scanning a
+          template. It works on set-valued properties only
+          (`select`/`multiselect`/`relationship`): do NOT use it on
+          `text`/`markdown`, whose matcher ignores this shape — filter or
+          post-filter those in Python instead.
         - `date_from` / `date_to`: for `date`/`daterange` properties — inclusive
           ISO `YYYY-MM-DD` bounds (either or both).
       Example:

@@ -55,6 +55,7 @@ from .payloads import (
     post_apply_current_values,
     property_scope_ids,
     pushable_rows,
+    refused_identities,
     track_progress,
     write_failures,
 )
@@ -148,7 +149,9 @@ class ApplySuggestionsUseCase:
         :class:`ApplyWriteError` when Uwazi refused a write — in which case
         only the writes that LANDED are marked ``APPLIED``; the rows of a refused
         entity keep their ``PENDING`` status so the operator can run them again
-        once the cause is fixed.
+        once the cause is fixed. A row whose select/multiselect value cannot be
+        resolved is reported the same way as a refused write, but it no longer
+        aborts its siblings: the rest of the Run still writes.
         """
         rows = self._runnable_rows(run_id)
         to_push = pushable_rows(rows, selection, row_ids)
@@ -160,7 +163,17 @@ class ApplySuggestionsUseCase:
         # only, the creates the ``dry-created-N`` placeholders. A create
         # reaching ``updates`` would be enriched from a raw that does not
         # exist, so the two payloads are built from their own row sets.
-        updates = build_apply_updates(rows, selection, row_ids, property_types=types, select_value_ids=select_ids)
+        # ``problems`` collects the rows whose value cannot be resolved: they
+        # are excluded from the payloads but never abort the other rows.
+        problems: list[dict[str, Any]] = []
+        updates = build_apply_updates(
+            rows,
+            selection,
+            row_ids,
+            property_types=types,
+            select_value_ids=select_ids,
+            problems=problems,
+        )
         # Merge rows write the target above and, in this SAME Run, delete their
         # sources — the part that makes a merge one action instead of a target
         # row plus N delete rows.
@@ -191,6 +204,18 @@ class ApplySuggestionsUseCase:
                 "wire FileRepositoryPort into the runtime to run them"
             )
         if not updates and not creates and not whole_entity_rows and not merges and not file_moves:
+            # Nothing writable: report the per-row reasons when there are any,
+            # so the operator learns WHICH values are wrong instead of a bare
+            # "nothing to run".
+            if problems:
+                for problem in problems:
+                    logger.error(
+                        "run={} row={} not runnable: {}",
+                        run_id,
+                        problem.get("row_id"),
+                        problem["error"],
+                    )
+                raise ApplyWriteError(problems, executed=False)
             raise ApplyRefusedError("nothing to run for the selected rows")
 
         manifest = self._prepare_apply_manifest(run_id, len(to_push))
@@ -226,10 +251,12 @@ class ApplySuggestionsUseCase:
         # A refused write changed nothing, so its rows must NOT read as applied:
         # they stay PENDING and the operator can run them again. Every refusal
         # carries an identity the rows share (a real sharedId, or a create's
-        # placeholder the result could not echo), so the split is by row, not by
-        # guesswork.
-        refused = {failure["shared_id"] for failure in failures if failure["shared_id"]}
-        written = [row for row in to_push if row.shared_id not in refused]
+        # placeholder the result could not echo); a payload problem carries the
+        # ONE row it belongs to, so its siblings on the same entity may still
+        # be marked applied. The split is by row, never by guesswork.
+        refused_ids, refused_row_ids = refused_identities(failures, problems)
+        refused = refused_ids
+        written = [row for row in to_push if row.shared_id not in refused_ids and row.id not in refused_row_ids]
         self._store.set_status([row.id for row in written if row.id is not None], SuggestionStatus.APPLIED)
         # A create's rows hold a ``dry-created-N`` placeholder until this pass
         # mints the real entity. Recording the id is what lets the Target cell
@@ -255,19 +282,28 @@ class ApplySuggestionsUseCase:
         )
         if current_updates:
             self._store.set_current_values(current_updates)
+        all_failures = [*problems, *failures]
+        if problems:
+            # The run DID execute (the landed writes are revertable), but the
+            # manifest must also explain the rows it skipped.
+            manifest.error = format_write_failures(all_failures)
+            manifest.error_step = "execute"
+            self._backup_store.save_manifest(run_id, manifest)
         logger.info(
-            "run={} pushed {} update payload(s), {} create(s), {} whole-entity row(s), {} merge(s); {} write(s) refused",
+            "run={} pushed {} update payload(s), {} create(s), {} whole-entity row(s), {} merge(s); "
+            "{} write(s) refused, {} row(s) skipped",
             run_id,
             len(updates),
             len(creates),
             len(whole_entity_rows),
             len(merges),
             len(failures),
+            len(problems),
         )
-        if failures:
-            for failure in failures:
+        if all_failures:
+            for failure in all_failures:
                 logger.error("run={} write refused shared_id={}: {}", run_id, failure["shared_id"], failure["error"])
-            raise ApplyWriteError(failures)
+            raise ApplyWriteError(all_failures)
         return run_id
 
     # --- internals -----------------------------------------------------------

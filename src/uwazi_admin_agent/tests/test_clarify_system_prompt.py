@@ -59,6 +59,15 @@ def test_clarify_prompt_states_that_the_script_only_proposes() -> None:
     assert "the operator applies it" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
 
 
+def test_clarify_prompt_applies_the_current_date_instead_of_calling_it_future() -> None:
+    """The bug: a document dated today read as "future", so the agent asked the
+    operator to change a date range that was already correct."""
+    assert "TEMPORAL CONTEXT" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+    assert "CURRENT DATE" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+    assert "ON OR BEFORE that day is PRESENT or PAST, never future" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+    assert "do NOT ask the operator to change the date range" in CLARIFY_SYSTEM_PROMPT_TEMPLATE
+
+
 def test_clarify_prompt_forbids_the_override_question() -> None:
     """The bug: the agent asked "when the value is the same do you want to
     override the value?" — an apply-time decision the operator makes per row

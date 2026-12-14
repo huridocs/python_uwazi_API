@@ -12,6 +12,8 @@ from uwazi_admin_agent.domain.select_values import (
     catalog_labels,
     effective_selection,
     labels_of,
+    resolve_select_entries,
+    select_value_entries,
     select_value_envelope,
     unpredicted_values,
     value_decisions,
@@ -87,6 +89,16 @@ def test_catalog_labels_collapses_a_grouped_value_to_its_qualified_label() -> No
     assert catalog_labels(ids) == ["A", "Group: B", "C"]
 
 
+def test_catalog_labels_keeps_the_first_locales_qualified_label() -> None:
+    """Merging locales must not let a later translation rename the picker option."""
+    ids = {
+        "Statement": "u3",
+        "United Nations: Statement": "u3",
+        "Naciones Unidas: Comunicado": "u3",
+    }
+    assert catalog_labels(ids) == ["United Nations: Statement"]
+
+
 def test_value_decisions_per_distinct_label() -> None:
     decisions = value_decisions(["A", "B", "A"], ["B"])
     assert decisions == [
@@ -129,6 +141,44 @@ def test_select_value_envelope_deduplicates_by_uuid() -> None:
     # The qualified "Group: Child" key and the bare child label are the SAME value.
     ids = {"Resolution": "u3", "HRC: Resolution": "u3"}
     assert select_value_envelope(["HRC: Resolution", "Resolution"], ids, "keywords") == [{"value": "u3"}]
+
+
+def test_select_value_entries_keep_the_uuid_and_group() -> None:
+    entries = select_value_entries(
+        [
+            {"value": "u3", "label": "Comunicado", "parent": {"value": "g1", "label": "Naciones Unidas"}},
+            "Top",
+        ]
+    )
+    assert entries == [("Comunicado", "u3", "Naciones Unidas"), ("Top", None, None)]
+
+
+def test_grouped_value_resolves_by_uuid_even_when_the_label_is_translated() -> None:
+    """A copied stored value carries the UUID: it is authoritative."""
+    ids = {"United Nations: Statement": "u3", "Statement": "u3"}
+    entries = [("Comunicado", "u3", "Naciones Unidas")]
+    assert resolve_select_entries(entries, ids) == (["u3"], [])
+
+
+def test_grouped_value_resolves_by_its_qualified_label() -> None:
+    """Two groups may share a child label; the parent tells them apart."""
+    ids = {"HRC: Resolution": "u1", "IAC: Resolution": "u2"}
+    entries = select_value_entries([{"label": "Resolution", "parent": {"label": "IAC"}}])
+    assert resolve_select_entries(entries, ids) == (["u2"], [])
+
+
+def test_grouped_value_resolves_the_dataframe_double_colon_spelling() -> None:
+    ids = {"HRC: Resolution": "u1"}
+    assert resolve_select_entries([("HRC::Resolution", None, None)], ids) == (["u1"], [])
+
+
+def test_unknown_labels_are_returned_not_raised() -> None:
+    assert resolve_select_entries([("Omega", None, None)], {"Alpha": "u1"}) == ([], ["Omega"])
+
+
+def test_duplicate_resolved_ids_collapse() -> None:
+    ids = {"Resolution": "u3", "HRC: Resolution": "u3"}
+    assert resolve_select_entries([("Resolution", None, None), ("HRC: Resolution", None, None)], ids) == (["u3"], [])
 
 
 def test_sentinel_and_types_constants() -> None:

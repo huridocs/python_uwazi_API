@@ -863,3 +863,17 @@ def test_prompt_scopes_direct_document_reads_to_operator_named_ids() -> None:
 def test_prompt_tells_the_reader_for_each_entity_is_not_only_for_huge_scopes() -> None:
     assert "USE THIS for EVERY read-then-write" in SYSTEM_PROMPT
     assert "not only huge ones" in SYSTEM_PROMPT
+
+
+def test_prompt_documents_the_any_filter_as_has_a_value() -> None:
+    """Uwazi's ``values=["any"]`` is the server-side "has a value" operator.
+
+    Without it a script that needs the entities already carrying a value scans a
+    whole template and post-filters in Python, which silently truncates at the
+    10 000-entity window.
+    """
+    assert 'values=["any"]' in SYSTEM_PROMPT
+    assert "HAS a value" in SYSTEM_PROMPT
+    assert "select`/`multiselect`/`relationship`" in SYSTEM_PROMPT
+    # The empty-value operator it complements must stay documented.
+    assert 'values=["missing"]' in SYSTEM_PROMPT

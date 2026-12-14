@@ -16,6 +16,7 @@ from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.models import Model
 
 from uwazi_admin_agent.configuration import LLM_MAX_OUTPUT_TOKENS, MAX_LLM_CALLS
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.validation_selector import (
     SELECTOR_SYSTEM_PROMPT,
     ValidationSelector,
@@ -57,8 +58,17 @@ class GenerateValidationSelectorUseCase:
         property_name: str,
         sample_size: int,
         language: str,
+        property_type: str = "",
+        entity_scope: str = "",
+        scope_filter: str = "",
+        entity_dates: EntityDateScope | None = None,
     ) -> ValidationSelector:
-        """Write the selector for ``explanation`` (raises when the LLM fails)."""
+        """Write the selector for ``explanation`` (raises when the LLM fails).
+
+        ``entity_scope``/``scope_filter``/``entity_dates`` are the wizard's
+        population answer: the sample must be drawn from the entities the task
+        will process, or the score measures a set the task never touches.
+        """
         system_prompt = SELECTOR_SYSTEM_PROMPT.replace("{instance_schema}", await fetch_schema_context(self._deps))
         agent = self._build_agent(self._llm.get_model(), system_prompt)
         run = await agent.run(
@@ -68,6 +78,10 @@ class GenerateValidationSelectorUseCase:
                 property_name=property_name,
                 sample_size=sample_size,
                 language=language,
+                property_type=property_type,
+                entity_scope=entity_scope,
+                scope_filter=scope_filter,
+                entity_dates=entity_dates,
             ),
             usage_limits=UsageLimits(request_limit=MAX_LLM_CALLS),
         )

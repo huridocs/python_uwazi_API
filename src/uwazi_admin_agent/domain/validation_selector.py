@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
+
 SELECTOR_SYSTEM_PROMPT = """\
 You write ONE short Python snippet that SELECTS the entities of a Uwazi test
 set. The snippet is executed as-is in a read-only sandbox: it may only READ
@@ -59,6 +61,22 @@ ALREADY BOUND — never import them, never define them:
   json, re, datetime, collections, itertools are bound like modules
   (`json.loads`, `datetime.datetime.now()`, `re.search`, ...).
 
+FILTER SHAPE (`filters`, `by_filter` mode only — a list of dicts, AND-combined,
+one per property):
+  - set-valued properties (`select`/`multiselect`/`relationship`):
+        {"property_name": <name>, "values": [<labels>]}
+    SPECIAL VALUE `"any"` = the property HAS a value (a server-side exists
+    query); SPECIAL VALUE `"missing"` = the property is UNSET;
+    `["missing", "label1"]` matches either. Both sentinels work on set-valued
+    properties ONLY — do NOT use them on text/markdown properties.
+  - date properties:
+        {"property_name": <name>, "date_from": "YYYY-MM-DD",
+         "date_to": "YYYY-MM-DD"}    (either or both, inclusive)
+  - `creationDate` (label "Date added") and `editDate` (label "Date modified")
+    are filterable on EVERY template even though they are not custom
+    properties.
+  Only properties marked [filterable] in the schema may be filtered on.
+
 ENTITY METADATA SHAPE (CRITICAL — filtering on a wrong shape silently finds
 nothing):
     `d["metadata"]` maps a property NAME to its value, and the value's shape
@@ -76,14 +94,18 @@ nothing):
 
 OUTPUT — set `result` to EITHER a list of shared ids (strings) or a list of
 entity dicts. Anything else is rejected:
-    ids = query_entities(mode="by_template", template_name="Judgment", limit=200)
-    result = ids.summary.shared_ids[:30]
+    # "newest 100 Documents that already have an Author value"
+    docs = query_entities_full(
+        mode="by_filter", template_name="Document",
+        filters=[{"property_name": "Author", "values": ["any"]}])
+    result = docs   # newest-first; the engine keeps the first 100
+    # a condition only Python can express: fetch BROADLY, filter, return ALL
+    # the matches (never slice the result to the requested size)
+    docs = query_entities_full(mode="by_template", template_name="Document")
+    result = [d for d in docs if "imprisonment" in (d["title"] or "").lower()]
     # entities named explicitly by the operator:
     dicts = query_entities(mode="by_ids", shared_ids=["abc123", "def456"])
     result = [d["shared_id"] for d in dicts]
-    # full dicts when the code must inspect a property:
-    for d in query_entities_full(mode="by_template", template_name="Judgment")[:30]:
-        ...
 
 RULES
   - READ only. There are no write helpers and no LLM helpers; do not try.
@@ -96,7 +118,31 @@ RULES
     EVERY template by default even though they are not custom properties;
     filter them with `date_from`/`date_to`.
   - Never hardcode a shared id unless the operator supplied it.
-  - Bound the result: at most the requested number of entities.
+  - ORDER: `by_text`/`by_filter`/`by_template` return NEWEST-CREATED FIRST.
+    Return the population in the order the operator asked for; sort explicitly
+    only when that order is not newest-first (e.g. "oldest first").
+  - The ENGINE applies the cap: it keeps at most the requested number of
+    ELIGIBLE entities, in the order you return them, and drops any entity
+    without a value for the measured property. Apply every condition FIRST,
+    then return the matches in order. It is fine to stop collecting once you
+    have at least the requested number of ELIGIBLE matches (or all of them when
+    fewer exist); NEVER slice the candidate window before filtering.
+  - NEVER truncate before filtering: `limit` bounds how many CANDIDATES a
+    discovery call reads, not how many entities the test set keeps. Never pass
+    the requested sample size as `limit`: reading the newest N entities and
+    then filtering them returns fewer than asked. Read a broad window (default
+    10000, or a server-side filter that narrows first), apply every condition,
+    then return the matches; the engine takes the first N.
+  - SCOREABLE candidates: when the measured property (name in CONSTRAINTS) is
+    filterable and select/multiselect/relationship, add
+    `{"property_name": <measured>, "values": ["any"]}` to `filters` so every
+    candidate you return can actually be scored.
+  - 10000 CAP: a search reads at most 10 000 entities (the Elasticsearch
+    window). `by_template` is newest-first, so it is the right call for "the
+    newest N"; if the needed entities may be older than that window, partition
+    with `by_filter` (specific labels or `values=["any"]`) and/or
+    `creationDate` `date_from`/`date_to` windows and query each part. Never
+    assume a template has fewer than 10 000 entities.
   - Keep it short: one or two calls, no functions, no classes, no imports.
 
 INSTANCE SCHEMA (the real templates, properties and languages — never invent):
@@ -121,23 +167,70 @@ def build_selector_request(
     property_name: str,
     sample_size: int,
     language: str,
+    property_type: str = "",
+    entity_scope: str = "",
+    scope_filter: str = "",
+    entity_dates: EntityDateScope | None = None,
 ) -> str:
-    """The user prompt for the selector turn (pure)."""
+    """The user prompt for the selector turn (pure).
+
+    ``entity_scope``/``scope_filter``/``entity_dates`` carry the wizard's
+    population answer ("Which entities should be included?"), so the sample is
+    drawn from the entities the task will actually process — a custom set that
+    falls outside the task population scores nothing.
+    """
     templates = ", ".join(name for name in template_names if name.strip()) or "the templates the task targets"
-    return "\n".join(
-        [
-            "OPERATOR DESCRIPTION of how the test entities must be chosen:",
-            (explanation or "").strip() or "(none given)",
-            "",
-            "CONSTRAINTS",
-            f"- Target template(s): {templates}",
-            f"- Measured property (the score reads it; entities must already carry a value): {property_name}",
-            f"- Language row to read: {language}",
-            f"- Select at most {max(1, int(sample_size))} entities",
-            "",
-            "Write the selector snippet and set `result`.",
-        ]
+    measured = f"{property_name} ({property_type})" if property_type.strip() else property_name
+    lines = [
+        "OPERATOR DESCRIPTION of how the test entities must be chosen:",
+        (explanation or "").strip() or "(none given)",
+        "",
+        "CONSTRAINTS",
+        f"- Target template(s): {templates}",
+        f"- Measured property (the score reads it; entities must already carry a value): {measured}",
+        f"- Language row to read: {language}",
+        f"- The engine keeps at most {max(1, int(sample_size))} eligible entities, in the order you return them.",
+        "",
+    ]
+    lines.extend(
+        _population_lines(
+            property_name=property_name,
+            entity_scope=entity_scope,
+            scope_filter=scope_filter,
+            entity_dates=entity_dates,
+        )
     )
+    lines.extend(["", "Write the selector snippet and set `result`."])
+    return "\n".join(lines)
+
+
+def _population_lines(
+    *,
+    property_name: str,
+    entity_scope: str,
+    scope_filter: str,
+    entity_dates: EntityDateScope | None,
+) -> list[str]:
+    """The task-population block of the selector request (pure)."""
+    lines = ["TASK POPULATION (the task only processes these entities; keep the test entities inside it):"]
+    condition = (scope_filter or "").strip()
+    if entity_scope == "filter" and condition:
+        lines.append(f"- The task processes entities matching: {condition}")
+        lines.append("- Every test entity MUST match that condition.")
+    elif entity_scope == "empty":
+        lines.append(f"- The task processes entities where {property_name} is empty.")
+        lines.append(
+            f"- A scored entity must already carry a value for {property_name}; draw the test set from entities "
+            "that DO carry one. The task's empty-value scope does NOT apply to the test set."
+        )
+    else:
+        lines.append("- All entities of the target template(s).")
+    if entity_dates is not None and entity_dates.has_bounds():
+        lines.append(
+            f"- Date created window: {entity_dates.summary_label()} (UTC days, inclusive); "
+            "filter discovery with creationDate date_from/date_to."
+        )
+    return lines
 
 
 def selector_entity_dicts(value: Any) -> dict[str, dict[str, Any]]:

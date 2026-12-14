@@ -73,6 +73,8 @@ from uwazi_admin_agent.drivers.web.review_view import (
     table_update_label,
 )
 from uwazi_admin_agent.drivers.web.run_service import (
+    ApplyRefusedError,
+    ApplyWriteError,
     apply_outcomes,
     build_backup_store,
     check_drift,
@@ -2321,6 +2323,10 @@ async def _run_rows(
             with client:
                 ui.notify(preflight.message(), type="warning", multi_line=True)
             return
+        # Whether ANY write landed. A partial refusal still executed the run
+        # (its landed writes are revertable), so the baseline must be re-synced
+        # exactly as for a clean pass; only a pass that wrote nothing skips it.
+        writes_landed = False
         try:
             await apply_outcomes(
                 state["instance_url"],
@@ -2331,6 +2337,7 @@ async def _run_rows(
                 ids,
                 progress=state["_progress"],
             )
+            writes_landed = True
             # The writes have landed: say so NOW, before any bookkeeping, so the
             # operator can read the outcome and move on to the next row while the
             # run finishes its tail.
@@ -2350,6 +2357,34 @@ async def _run_rows(
                         type="positive",
                         multi_line=True,
                     )
+        except ApplyWriteError as exc:
+            # SOME rows were refused (an unresolvable thesaurus value, a Uwazi
+            # validation error): every row that COULD be written already was.
+            # Report what failed and keep the landed writes; the refused rows
+            # stay Pending so they can run again after the cause is fixed.
+            writes_landed = exc.executed
+            logger.warning("run {} partially applied: {}", state["run_id"], exc)
+            with client:
+                ui.notify(
+                    f"Applied every suggestion that could be written. {exc}"
+                    if exc.executed
+                    else f"Nothing was written — {exc}",
+                    type="warning",
+                    multi_line=True,
+                )
+        except ApplyRefusedError as exc:
+            logger.warning("run {} refused: {}", state["run_id"], exc)
+            with client:
+                ui.notify(f"Apply refused: {exc}", type="warning", multi_line=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("run (heuristic apply) failed")
+            with client:
+                ui.notify(
+                    f"Apply failed: {exc}",
+                    type="negative",
+                    multi_line=True,
+                )
+        if writes_landed:
             # The writes bumped Uwazi editDates: re-sync the baseline so the run's
             # own writes are the new reference, not drift. That is a PAGED
             # ``/api/v2/search`` per language, so it runs in a THREAD: on the event
@@ -2368,14 +2403,6 @@ async def _run_rows(
                 )
             except Exception as exc:  # noqa: BLE001 — the writes landed; the baseline is best-effort
                 logger.warning("post-run baseline sync failed for {}: {}", state["run_id"], exc)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("run (heuristic apply) failed")
-            with client:
-                ui.notify(
-                    f"Apply failed: {exc}",
-                    type="negative",
-                    multi_line=True,
-                )
     finally:
         release(state["instance_url"], "run", state["run_id"])
         release_run(state["instance_url"], state["run_id"], "run")

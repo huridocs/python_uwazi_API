@@ -377,6 +377,9 @@ def build_dry_run_namespace(
         target_shared_id=target_shared_id,
         entity_dates=entity_dates,
         on_progress=on_entities_read,
+        evaluation_scope=evaluation_scope,
+        evaluation_templates=evaluation_templates,
+        hidden_property=hidden_property,
     )
     namespace["TARGET_SHARED_ID"] = target_shared_id
     return namespace

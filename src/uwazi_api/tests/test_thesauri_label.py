@@ -35,6 +35,11 @@ def test_the_missing_sentinel_is_preserved() -> None:
     assert resolve_labels_to_ids(["missing"], _label_map(), "Document Types", "Document Type") == ["missing"]
 
 
+def test_the_any_sentinel_is_preserved() -> None:
+    """Uwazi uses ``any`` for "has a value" (an ``exists`` query) on set-valued filters."""
+    assert resolve_labels_to_ids(["any"], _label_map(), "Document Types", "Document Type") == ["any"]
+
+
 def test_an_unknown_label_names_the_thesaurus_and_property() -> None:
     with pytest.raises(
         SearchError, match="Value 'Nope' not found in thesaurus 'Document Types' for property 'Document Type'"

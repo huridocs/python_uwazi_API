@@ -7,9 +7,14 @@ its ``properties`` + ``common_properties``, reads the property's ``content``
 unknown thesaurus) returns ``{}`` — the caller refuses the write rather than
 guessing. Does **not** modify ``uwazi_api``; imports the client only.
 
-Labels are resolved untranslated in the instance's default language: thesaurus
-value ids are language-independent, and the map keys are what
-``records_to_suggestions`` stored in ``proposed_value``.
+A GROUP child's label is translated in the entity-language row it was read
+from ("Naciones Unidas: Comunicado"), while the thesaurus served with one
+``locale`` carries one locale's labels. So the map is built from EVERY
+configured language's thesaurus (plus the adapter's own), not just one: a
+proposal copied from a Spanish row then resolves by its translated label, and
+the UUID it also carries stays the authoritative key either way. Value ids are
+language-independent, so merging locale maps cannot bind a label to another
+value.
 """
 
 from __future__ import annotations
@@ -27,6 +32,8 @@ class UwaziThesaurusValues(ThesaurusValueLookupPort):
     def __init__(self, client: UwaziClient, language: str = "en") -> None:
         self._client: UwaziClient = client
         self._language: str = language
+        # Read once per adapter (one runtime): the configured language keys.
+        self._configured_languages: list[str] | None = None
 
     @override
     def value_ids(self, template_name: str, property_name: str) -> dict[str, str]:
@@ -61,10 +68,33 @@ class UwaziThesaurusValues(ThesaurusValueLookupPort):
             content = str(getattr(prop, "content", "") or "").strip()
             if not content:
                 return {}
-        for thesaurus in self._client.thesauris.get(language=self._language):
-            if thesaurus.id == content:
-                return label_id_map(thesaurus.values)
-        return {}
+        merged: dict[str, str] = {}
+        for language in self._languages_to_try():
+            try:
+                thesauri = self._client.thesauris.get(language=language)
+            except Exception:  # noqa: BLE001 — one unreadable locale must not hide the others
+                continue
+            for thesaurus in thesauri:
+                if thesaurus.id == content:
+                    for label, value_id in label_id_map(thesaurus.values).items():
+                        merged.setdefault(label, value_id)
+                    break
+        return merged
+
+    def _languages_to_try(self) -> list[str]:
+        """The adapter's language first, then the instance's configured keys."""
+        languages = [self._language]
+        if self._configured_languages is None:
+            try:
+                self._configured_languages = [
+                    str(language.key) for language in self._client.settings.get_languages() if getattr(language, "key", None)
+                ]
+            except Exception:  # noqa: BLE001 — a settings read is best-effort
+                self._configured_languages = []
+        for key in self._configured_languages:
+            if key not in languages:
+                languages.append(key)
+        return languages
 
     def set_language(self, language: str) -> None:
         self._language = str(language or "en").strip() or "en"

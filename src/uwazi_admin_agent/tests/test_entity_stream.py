@@ -317,6 +317,24 @@ def test_entity_view_carries_metadata_for_pre_filtering() -> None:
     loop.close()
 
 
+def test_the_measured_value_is_removed_from_the_streamed_view() -> None:
+    """The streamed view obeys the same measured-property guard as a direct read."""
+    entities = _entities(1)
+    entities[0]["metadata"] = {"document_type": [{"value": "type-a"}], "summary": "the text"}
+
+    helper, _api, _recorder, loop = _build(entities, hidden_property="document_type")
+    seen: list[dict] = []
+
+    def handler(entity, read):
+        seen.append(dict(entity["metadata"]))
+        return None
+
+    _call(helper, handler)
+
+    assert seen == [{"summary": "the text"}]
+    loop.close()
+
+
 def test_the_date_scope_skips_out_of_window_entities_before_the_handler() -> None:
     """The wizard's window is a run-level bound: the handler never sees an out-of-scope entity."""
     entities = _entities(4)

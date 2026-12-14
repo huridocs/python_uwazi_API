@@ -110,6 +110,10 @@ async def build_validation_set(
             property_name=config.property_name,
             sample_size=max(1, int(config.sample_size)),
             language=config.language,
+            property_type=config.property_type,
+            entity_scope=config.entity_scope,
+            scope_filter=config.scope_filter,
+            entity_dates=entity_dates,
         )
         config = config.model_copy(update={"selector_code": selector.python_code})
         logger.info(

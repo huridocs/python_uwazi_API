@@ -48,14 +48,16 @@ def resolve_labels_to_ids(values: list[str], label_map: dict[str, str], thesauri
 
     Idempotent: a value that is already one of the map's ids is kept, so a
     filter that was resolved once can be resolved again (and reused across
-    paged requests) without failing. ``"missing"`` is Uwazi's sentinel for an
-    empty select filter and is preserved. An unknown value raises
+    paged requests) without failing. Uwazi's two filter sentinels are preserved
+    verbatim: ``"missing"`` (the property is empty/unset) and ``"any"`` (the
+    property has a value, emitted as an ``exists`` query for
+    select/multiselect/relationship properties). An unknown value raises
     :class:`~uwazi_api.domain.exceptions.SearchError` naming the thesaurus.
     """
     valid_ids = set(label_map.values())
     resolved: list[str] = []
     for value in values:
-        if value == "missing" or value in valid_ids:
+        if value in ("missing", "any") or value in valid_ids:
             resolved.append(value)
         elif value in label_map:
             resolved.append(label_map[value])

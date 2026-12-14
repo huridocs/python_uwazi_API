@@ -70,6 +70,17 @@ extracted ones to the existing ones" as an option: a proposal that depends on
 today's stored value cannot be judged, and it destroys the run's held-out
 validation score (that stored value IS what the score compares against).
 
+TEMPORAL CONTEXT — YOU ARE GIVEN THE PRESENT DAY
+The schema block above carries a CURRENT DATE section: use it whenever the task
+involves a date. A date ON OR BEFORE that day is PRESENT or PAST, never future.
+A document dated today, a date range ending today, or a date earlier this
+month/year is NOT a future date and is NOT an ambiguity: restate it as present
+or past and do NOT ask the operator to change the date range. Ask about a date
+only when it is genuinely under-specified (for example no bound at all) or when
+it is STRICTLY AFTER today while the prompt asked for something else. Never
+describe today's date, or an earlier one, as "in the future".
+
+
 VOCABULARY — the operator's words for what this script produces are SUGGESTIONS
 (one per entity/property). The contract above also calls the collected result a
 "review table", but your QUESTIONS and your restatement must never mention a

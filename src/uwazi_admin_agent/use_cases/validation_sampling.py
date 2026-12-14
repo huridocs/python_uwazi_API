@@ -200,7 +200,13 @@ async def resolve_validation_set(
                     len(named),
                 )
                 selected = named
-        fetched_by_id = await _entities_by_id(entity_api, selected, entities_by_id, config.language)
+        # Bound the one-by-one fetch: a selector that returns only ids still
+        # carries the order, and ``_selected`` takes the first ``wanted``
+        # ELIGIBLE entities — fetching a whole 10 000-entity window to keep 100
+        # would cost one HTTP round-trip per discarded id.
+        missing = [shared_id for shared_id in selected if shared_id not in entities_by_id]
+        missing = missing[: max(wanted, wanted * _SCAN_MULTIPLIER)]
+        fetched_by_id = await _entities_by_id(entity_api, missing, entities_by_id, config.language)
         entities_by_id.update(fetched_by_id)
         shared_ids, labels = _selected(selected, entities_by_id, property_name, config.language, wanted, entity_dates)
     else:
@@ -212,6 +218,15 @@ async def resolve_validation_set(
             found = await entity_api.get_entities_by_template(template_name, config.language, limit)
             candidates.extend(list(found._all_entities) or list(found.examples))
         shared_ids, labels = _selected_from_entities(candidates, property_name, config.language, wanted, entity_dates)
+
+    if config.mode == VALIDATION_CUSTOM and len(shared_ids) < wanted:
+        logger.warning(
+            "validation: custom selector produced {} usable entities of {} requested for run={}; "
+            "the population may be smaller, or the selector truncated its candidate scan",
+            len(shared_ids),
+            wanted,
+            run_id,
+        )
 
     if not shared_ids:
         logger.info("validation: no judgeable sample for property {} in {}", property_name, config.template_names)

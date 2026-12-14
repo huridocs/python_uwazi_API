@@ -12,9 +12,9 @@ from uwazi_admin_agent.domain.relationship_values import (
 )
 from uwazi_admin_agent.domain.select_values import (
     SELECT_TYPES,
-    UnknownThesaurusValue,
     labels_of,
-    select_value_envelope,
+    resolve_select_entries,
+    select_value_entries,
 )
 from uwazi_admin_agent.domain.suggestion import (
     CREATE_OPS,
@@ -70,6 +70,24 @@ def accepted_value(value: Any, rejected: list[str]) -> Any:
 def effective_value(suggestion: Suggestion) -> object:
     """The value a Run writes for one row: its proposal minus the rejected labels."""
     return accepted_value(suggestion.proposed_value, suggestion.rejected_values)
+
+
+def select_entry_values(suggestion: Suggestion) -> list[tuple[str, str | None, str | None]]:
+    """The ``(label, uuid, group)`` entries a select/multiselect Run writes.
+
+    Same precedence as :func:`select_labels` — the operator's explicit
+    ``selected_values`` win, otherwise the proposal minus the rejected labels —
+    but the entries keep the UUID and group a stored-shape proposal carries.
+    That is what lets a GROUPED thesaurus value resolve by its authoritative
+    UUID (or by its ``"Group: Child"`` qualification) instead of failing on a
+    translated child label the English label map does not contain.
+    """
+    source = (
+        suggestion.selected_values
+        if suggestion.selected_values is not None
+        else accepted_value(suggestion.proposed_value, suggestion.rejected_values)
+    )
+    return select_value_entries(source)
 
 
 def select_labels(suggestion: Suggestion) -> list[str]:
@@ -296,6 +314,21 @@ def stamp_language(value: Any, language: str | None) -> Any:
     if language is not None:
         entry["language"] = language
     return [entry]
+
+
+def refused_identities(
+    failures: list[dict[str, Any]],
+    problems: list[dict[str, Any]] | None = None,
+) -> tuple[set[str], set[int]]:
+    """The sharedIds and ROW ids a pass must NOT mark applied (pure).
+
+    A write refusal names a sharedId (every row of that entity keeps PENDING);
+    a payload problem names ONE row (its siblings on the same entity may have
+    written fine, so the split has to be by row, not by entity).
+    """
+    refused_ids = {str(failure["shared_id"]) for failure in failures if failure.get("shared_id")}
+    refused_rows = {int(problem["row_id"]) for problem in problems or [] if problem.get("row_id") is not None}
+    return refused_ids, refused_rows
 
 
 def write_failures(results: Any, source_ids: list[str] | None = None) -> list[dict[str, str]]:
@@ -614,12 +647,29 @@ def merge_moves(
     return moves
 
 
+def _record_problem(
+    problems: list[dict[str, Any]] | None,
+    suggestion: Suggestion,
+    error: str,
+) -> bool:
+    """Record one row's payload problem; True when the caller must skip it (pure).
+
+    ``False`` means the caller asked for the legacy behaviour (``problems``
+    is ``None``) and must raise instead.
+    """
+    if problems is None:
+        return False
+    problems.append({"shared_id": suggestion.shared_id, "row_id": suggestion.id, "error": error})
+    return True
+
+
 def build_apply_updates(
     suggestions: list[Suggestion],
     selection: EntitySelection | None = None,
     row_ids: list[int] | None = None,
     property_types: dict[str, str] | None = None,
     select_value_ids: dict[tuple[str, str], dict[str, str]] | None = None,
+    problems: list[dict[str, Any]] | None = None,
 ) -> list[dict]:
     """Group pushable property suggestions into per-entity-LANGUAGE update payloads (pure).
 
@@ -645,6 +695,14 @@ def build_apply_updates(
 
     Every value is narrowed to its own language's entry by
     :func:`language_scoped_value` before it enters the payload.
+
+    ``problems`` (optional) turns an unresolvable select/multiselect value from
+    a whole-Run refusal into a per-ROW one: the row's property is left out of
+    its payload, one ``{"shared_id", "row_id", "error"}`` entry is appended
+    there, and every other row still becomes a payload. The caller writes what
+    it can and reports the rest. When ``problems`` is ``None`` (direct pure
+    callers) the first unresolved row raises :class:`ApplyRefusedError`, as
+    before. A payload left with no metadata and no title is dropped.
     """
     grouped: dict[tuple[str, str | None], dict] = {}
     order: list[tuple[str, str | None]] = []
@@ -668,22 +726,35 @@ def build_apply_updates(
                 # Uwazi's raw update path resolves select values by THESAURUS
                 # ID (``getValueById``): a label either fails validation or is
                 # silently dropped, so the accepted labels must become the
-                # thesaurus value UUIDs here.
-                key = (suggestion.template_name or "", suggestion.property_name or "")
-                ids_by_label = (select_value_ids or {}).get(key)
-                if not ids_by_label:
-                    raise ApplyRefusedError(
+                # thesaurus value UUIDs here. A grouped value keeps its UUID and
+                # its ``parent`` group from the stored shape, so it resolves
+                # even when the child label is translated.
+                select_key = (suggestion.template_name or "", suggestion.property_name or "")
+                entries = select_entry_values(suggestion)
+                ids_by_label = (select_value_ids or {}).get(select_key) or {}
+                if entries and not ids_by_label:
+                    error = (
                         f"cannot write {suggestion.property_name!r} of {suggestion.shared_id!r}: its thesaurus "
-                        "values could not be resolved on the instance, so the labels cannot become thesaurus ids"
+                        "could not be resolved on the instance, so the labels cannot become thesaurus ids"
                     )
-                try:
-                    payload["metadata"][suggestion.property_name] = select_value_envelope(
-                        single_value(prop_type, select_labels(suggestion)),
-                        ids_by_label,
-                        suggestion.property_name,
+                    if _record_problem(problems, suggestion, error):
+                        continue
+                    raise ApplyRefusedError(error)
+                resolved_ids, unknown = resolve_select_entries(entries, ids_by_label)
+                if unknown:
+                    # ONE unresolvable row must not abort the whole Run: the
+                    # rows that CAN be written still are, and the failure is
+                    # reported per row (see ``problems``).
+                    error = (
+                        f"cannot write {suggestion.property_name!r} of {suggestion.shared_id!r}: thesaurus "
+                        f"value(s) {', '.join(repr(label) for label in unknown)} do not exist on the instance"
                     )
-                except UnknownThesaurusValue as exc:
-                    raise ApplyRefusedError(str(exc)) from exc
+                    if _record_problem(problems, suggestion, error):
+                        continue
+                    raise ApplyRefusedError(error)
+                payload["metadata"][suggestion.property_name] = [
+                    {"value": value_id} for value_id in single_value(prop_type, resolved_ids)
+                ]
             elif prop_type == RELATIONSHIP_TYPE:
                 # A relationship is always MULTI-valued, and its value is the
                 # set of target sharedIds (``[{"value": <sharedId>}]``). The
@@ -699,6 +770,10 @@ def build_apply_updates(
     for key in order:
         shared_id, language = key
         payload = grouped[key]
+        if not payload["metadata"] and payload["title"] is None:
+            # Every row this payload grouped was refused above: writing an
+            # empty payload would touch the entity for nothing.
+            continue
         entry: dict = {"shared_id": shared_id, "language": language, "metadata": payload["metadata"]}
         if payload["title"] is not None:
             entry["title"] = payload["title"]

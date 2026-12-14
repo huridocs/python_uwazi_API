@@ -881,6 +881,11 @@ def _wizard_validation_config(state: dict[str, Any]):
         property_name=validation_property_name(property_name),
         property_type=_validation_property_type(state, property_name),
         template_names=templates,
+        # The task POPULATION the operator chose: the selector draws the sample
+        # from the entities the task will actually process, so a custom set
+        # cannot land outside it.
+        entity_scope=str(getattr(answers, "entity_scope", "") or ""),
+        scope_filter=str(getattr(answers, "scope_filter", "") or "").strip(),
         sample_size=max(1, min(200, size)),
         selector_explanation=explanation,
         language=_wizard_default_language(answers),

@@ -86,6 +86,16 @@ class ValidationConfig(BaseModel):
     property_name: str = Field(default="", description="The ONE property the score measures.")
     property_type: str = Field(default="", description="The measured property's Uwazi type.")
     template_names: list[str] = Field(default_factory=list, description="Templates the sample is drawn from.")
+    entity_scope: str = Field(
+        default="",
+        description=(
+            "The wizard's 'Which entities should be included?' answer: all/empty/filter; empty for legacy recipes."
+        ),
+    )
+    scope_filter: str = Field(
+        default="",
+        description="The operator's free-text scope condition when entity_scope == 'filter'.",
+    )
     sample_size: int = Field(default=30, ge=1, description="How many entities automatic sampling asks for.")
     selector_code: str = Field(
         default="",

@@ -27,6 +27,8 @@ from uwazi_admin_agent.use_cases.apply_suggestions_use_case import (
     payload_units,
     post_apply_current_values,
     pushable_rows,
+    refused_identities,
+    select_entry_values,
     select_labels,
     stamp_language,
     write_failures,
@@ -704,6 +706,12 @@ def test_apply_write_error_carries_the_failures_and_reads_as_one_line() -> None:
 
     assert error.failures == [{"shared_id": "a", "error": "boom"}]
     assert "a: boom" in str(error)
+    assert error.executed is True
+
+
+def test_apply_write_error_says_when_nothing_was_written() -> None:
+    """The UI must not call a pass with no writable row "partially applied"."""
+    assert ApplyWriteError([{"shared_id": "a", "error": "boom"}], executed=False).executed is False
 
 
 # --- language_groups: one write call per entity-language row -------------------
@@ -845,6 +853,79 @@ def test_apply_updates_unknown_label_is_refused() -> None:
             select_value_ids={("Case", "keywords"): {"Alpha": "u1"}},
         )
     assert "Omega" in str(err.value)
+
+
+def test_a_grouped_stored_value_is_written_by_its_uuid() -> None:
+    """A stored grouped value carries the UUID: a translated label must not matter."""
+    row = _s(
+        shared_id="s1",
+        property_name="document_type",
+        template_name="Case",
+        proposed=[{"value": "u3", "label": "Comunicado", "parent": {"value": "g1", "label": "Naciones Unidas"}}],
+    )
+    updates = build_apply_updates(
+        [row],
+        property_types={"document_type": "select"},
+        select_value_ids={("Case", "document_type"): {"United Nations: Statement": "u3", "Statement": "u3"}},
+    )
+    assert updates[0]["metadata"]["document_type"] == [{"value": "u3"}]
+
+
+def test_select_entry_values_keeps_the_group_and_uuid() -> None:
+    row = _s(
+        property_name="document_type",
+        proposed=[{"value": "u3", "label": "Comunicado", "parent": {"label": "Naciones Unidas"}}],
+    )
+    assert select_entry_values(row) == [("Comunicado", "u3", "Naciones Unidas")]
+
+
+def test_an_unresolvable_row_is_skipped_and_the_others_still_build() -> None:
+    """One bad value must not abort the Run: the rest become payloads.
+
+    The two problematic rows of the reported extract task refused the WHOLE
+    apply even though only they were wrong. In ``problems`` mode the failure is
+    attributed to its own row and every resolvable row still writes.
+    """
+    rows = [
+        _s(shared_id="s1", property_name="keywords", template_name="Case", proposed=["Omega"]),
+        _s(shared_id="s2", property_name="keywords", template_name="Case", proposed=["Alpha"]),
+        _s(shared_id="s1", property_name="excerpt", proposed="kept"),
+    ]
+    problems: list[dict] = []
+    updates = build_apply_updates(
+        rows,
+        property_types={"keywords": "multiselect"},
+        select_value_ids={("Case", "keywords"): {"Alpha": "u1"}},
+        problems=problems,
+    )
+    assert [update["shared_id"] for update in updates] == ["s1", "s2"]
+    assert updates[0]["metadata"] == {"excerpt": [{"value": "kept"}]}
+    assert updates[1]["metadata"] == {"keywords": [{"value": "u1"}]}
+    assert len(problems) == 1
+    assert problems[0]["shared_id"] == "s1"
+    assert "Omega" in problems[0]["error"]
+
+
+def test_a_payload_left_empty_by_a_skipped_row_is_not_emitted() -> None:
+    rows = [_s(shared_id="s1", property_name="keywords", template_name="Case", proposed=["Omega"])]
+    problems: list[dict] = []
+    assert (
+        build_apply_updates(
+            rows,
+            property_types={"keywords": "multiselect"},
+            select_value_ids={("Case", "keywords"): {"Alpha": "u1"}},
+            problems=problems,
+        )
+        == []
+    )
+    assert len(problems) == 1
+
+
+def test_refused_identities_splits_by_entity_and_by_row() -> None:
+    """A write refusal keeps the whole entity PENDING; a problem keeps ONE row."""
+    failures = [{"shared_id": "s1", "error": "422"}]
+    problems = [{"shared_id": "s2", "row_id": 7, "error": "unknown label"}]
+    assert refused_identities(failures, problems) == ({"s1"}, {7})
 
 
 def test_apply_updates_unknown_property_type_keeps_previous_behaviour() -> None:

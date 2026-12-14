@@ -34,6 +34,12 @@ shared by all of them. Without that, the agent asked "which language row
 should receive that change?" about a multiselect — a question the data model
 answers, so asking it is a gap in the agent's knowledge, not a real ambiguity.
 
+It also renders TODAY'S DATE. The agent had no notion of the present, so a
+document dated today (or earlier this month) read as "in the future" and it
+asked the operator to change a date range that was already correct. The block
+states the current day AND the rule: anything on or before today is present or
+past; only a date strictly after today is future.
+
 Pure formatting over fetched models; the fetch is best-effort: a failure to
 read the schema must never block the clarification step (the agent falls back
 to asking, behaving exactly as before).
@@ -42,6 +48,7 @@ to asking, behaving exactly as before).
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 
 from loguru import logger
 
@@ -115,22 +122,44 @@ def render_internal_filterable_properties() -> str:
     return "\n".join(lines)
 
 
+def render_current_date(today: date | None = None) -> str:
+    """Today's date and the present-vs-future rule the agent must apply (pure).
+
+    ``today`` is injectable so the block is testable without freezing time.
+    """
+    day = today or date.today()
+    return "\n".join(
+        [
+            "CURRENT DATE (the instance's present — use it whenever a date is involved):",
+            f"- Today is {day.isoformat()} ({day.strftime('%A')}).",
+            "- A date ON OR BEFORE today is PRESENT or PAST, never future. A document dated today, earlier this "
+            "week, or earlier this month is NOT a future date and is NOT a reason to question or change a date "
+            "range. Only a date STRICTLY AFTER today is in the future; ask about that only if the value is "
+            "clearly wrong or the operator explicitly asked for a future window.",
+        ]
+    )
+
+
 def render_schema(
     templates: list[AgentTemplate],
     thesaurus_names: list[str],
     languages: list[Language] | None = None,
+    today: date | None = None,
 ) -> str:
     """Render the fetched schema as the block the clarification prompt embeds (pure).
 
     Section headers are the literal strings the system prompt references.
     ``languages`` is ``None`` when the instance's language list could not be
     read, which is rendered as a distinct "unavailable" note so the agent does
-    not mistake it for "no languages configured".
+    not mistake it for "no languages configured". ``today`` is injectable for
+    tests; production reads the local current day.
     """
     template_lines = [render_template(t) for t in templates] or ["- (none)"]
     thesaurus_lines = [f"- {name}" for name in thesaurus_names] or ["- (none)"]
     return "\n".join(
         [
+            render_current_date(today),
+            "",
             "INSTANCE TEMPLATES (real property names — never ask which property exists; use these):",
             *template_lines,
             "",
@@ -158,6 +187,7 @@ async def fetch_schema_context(deps: AdminAgentDeps | None) -> str:
     if deps is None:
         return "\n\n".join(
             [
+                render_current_date(),
                 "(instance schema unavailable: no template/thesaurus API wired — ask about anything the schema "
                 "would answer)",
                 render_internal_filterable_properties(),
@@ -174,6 +204,7 @@ async def fetch_schema_context(deps: AdminAgentDeps | None) -> str:
         logger.warning("clarification schema fetch degraded: {}", exc)
         return "\n\n".join(
             [
+                render_current_date(),
                 f"(instance schema unavailable: fetch failed ({type(exc).__name__}) — "
                 "ask about anything the schema would answer)",
                 render_internal_filterable_properties(),

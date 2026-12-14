@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.guided_task import (
     GOAL_CREATE,
     WizardProperty,
@@ -65,7 +66,12 @@ class _InMemoryEntityApi:
     async def search_entities_by_filter(self, template_name, filters, language, limit, published=None):
         selected = [e for e in self.entities if e.template_name == template_name]
         for condition in filters:
-            if condition.values is not None:
+            if condition.values is None:
+                continue
+            if "any" in condition.values:
+                # Uwazi's exists query: the property carries a value.
+                selected = [entity for entity in selected if entity.metadata.get(condition.property_name)]
+            else:
                 selected = [
                     entity
                     for entity in selected
@@ -111,8 +117,60 @@ def test_the_selector_request_names_the_constraints_it_must_respect() -> None:
 
     assert "only the Kigali judgments" in request
     assert "Judgment" in request and "document_ref" in request and "12" in request
+    # The cap is applied by the ENGINE, not by the snippet's `limit`.
+    assert "keeps at most 12 eligible entities" in request
     # The system prompt embeds the instance schema at run time.
     assert "{instance_schema}" in SELECTOR_SYSTEM_PROMPT
+
+
+def test_the_selector_request_carries_the_task_population_and_date_window() -> None:
+    """A sample drawn outside the task population scores nothing: the wizard's answer must travel."""
+    request = build_selector_request(
+        "the newest 100 judgments",
+        template_names=["Judgment"],
+        property_name="states",
+        property_type="select",
+        sample_size=100,
+        language="en",
+        entity_scope="filter",
+        scope_filter="court is Kigali",
+        entity_dates=EntityDateScope(created_from="2026-01-01", created_to="2026-12-31"),
+    )
+
+    assert "states (select)" in request
+    assert "TASK POPULATION" in request
+    assert "court is Kigali" in request
+    assert "Every test entity MUST match that condition." in request
+    assert "2026-01-01" in request and "2026-12-31" in request
+    assert "creationDate" in request
+
+
+def test_the_selector_request_explains_the_empty_scope_contradiction() -> None:
+    """A task scoped to "the property is empty" must still sample entities that CARRY a value."""
+    request = build_selector_request(
+        "any judgments",
+        template_names=["Judgment"],
+        property_name="states",
+        sample_size=10,
+        language="en",
+        entity_scope="empty",
+    )
+
+    assert "entities where states is empty" in request
+    assert "empty-value scope does NOT apply to the test set" in request
+    assert "All entities of the target template(s)." not in request
+
+
+def test_the_selector_prompt_never_asks_for_the_requested_size_as_a_limit() -> None:
+    """The reported failure: `limit=N` read the newest N candidates, then filtered → 28 of 100."""
+    assert 'values=["any"]' in SELECTOR_SYSTEM_PROMPT
+    assert "NEWEST-CREATED FIRST" in SELECTOR_SYSTEM_PROMPT
+    assert "The ENGINE applies the cap" in SELECTOR_SYSTEM_PROMPT
+    assert "NEVER slice the candidate window before filtering" in SELECTOR_SYSTEM_PROMPT
+    assert "Never pass\n    the requested sample size as `limit`" in SELECTOR_SYSTEM_PROMPT
+    assert "10 000 entities (the Elasticsearch" in SELECTOR_SYSTEM_PROMPT
+    assert "partition" in SELECTOR_SYSTEM_PROMPT.lower()
+    assert "Never\n    assume a template has fewer than 10 000 entities" in SELECTOR_SYSTEM_PROMPT
 
 
 def test_the_selector_prompt_marks_internal_dates_filterable_by_default() -> None:
@@ -156,6 +214,42 @@ def test_the_selector_chooses_the_entities_and_their_labels_are_frozen() -> None
     assert validation.labels == {"a|en": "2024/1", "c|en": "2024/1"}
     assert validation.mode == VALIDATION_CUSTOM
     assert validation.selector_explanation == "only the Kigali judgments"
+
+
+def test_the_engine_keeps_the_first_eligible_entity_past_an_ineligible_head() -> None:
+    """`_selected` scans past candidates without the measured value BEFORE applying the cap."""
+    api = _InMemoryEntityApi([_entity("a", ref=""), _entity("b", ref=""), _entity("c"), _entity("d")])
+    code = "result = ['a', 'b', 'c', 'd']\n"
+
+    validation = asyncio.run(resolve_validation_set(api, "run-1", _config(code, sample_size=1)))
+
+    assert validation is not None
+    assert validation.shared_ids == ["c"]
+
+
+def test_the_any_filter_selects_only_the_entities_carrying_the_property() -> None:
+    """`values=["any"]` is the server-side "has a value" operator the selector must use."""
+    api = _InMemoryEntityApi(
+        [
+            _entity("a"),
+            AgentEntity(
+                shared_id="b",
+                title="Judgment b",
+                template_name="Judgment",
+                metadata={"document_ref": "2024/2"},
+            ),
+        ]
+    )
+    code = (
+        "found = query_entities(mode='by_filter', template_name='Judgment',\n"
+        "                       filters=[{'property_name': 'court', 'values': ['any']}])\n"
+        "result = found.summary.shared_ids\n"
+    )
+
+    validation = asyncio.run(resolve_validation_set(api, "run-1", _config(code)))
+
+    assert validation is not None
+    assert validation.shared_ids == ["a"]
 
 
 def test_ids_the_selector_returns_without_dicts_are_fetched_and_scored() -> None:

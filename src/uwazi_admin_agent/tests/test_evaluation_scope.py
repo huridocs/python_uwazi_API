@@ -18,8 +18,11 @@ Real objects: a tiny in-memory search surface and the real bound namespace.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Any
 
+from uwazi_admin_agent.domain.validation import VALIDATION_CUSTOM, ValidationSet, label_key
+from uwazi_admin_agent.use_cases.evaluate_validation_use_case import ValidationEvaluationUseCase
 from uwazi_admin_agent.use_cases.script_exec_namespace import build_dry_run_namespace
 from uwazi_admin_agent.use_cases.script_exec_namespace.scope import (
     evaluation_filters,
@@ -53,10 +56,15 @@ class _SearchApi:
         self.seen_filters: list[list[Any]] = []
         self.seen_limits: list[int] = []
 
-    async def search_entities_by_filter(self, template_name, filters, language, limit, published=None):
+    async def search_entities_by_filter(self, template_name, filters, language, limit, published=None, start_from=0):
         selected = [entity for entity in self.entities if entity.template_name == template_name]
         for condition in filters or []:
-            if condition.values is not None:
+            if condition.values is None:
+                continue
+            if "any" in condition.values:
+                # Uwazi's exists query: the property carries a value.
+                selected = [entity for entity in selected if entity.metadata.get(condition.property_name)]
+            else:
                 selected = [
                     entity
                     for entity in selected
@@ -64,7 +72,7 @@ class _SearchApi:
                 ]
         self.seen_filters.append(list(filters or []))
         self.seen_limits.append(limit)
-        return _result(selected)
+        return _result(selected[start_from : start_from + limit])
 
     async def get_entities_by_template(self, template_name, language, limit):
         selected = [entity for entity in self.entities if entity.template_name == template_name]
@@ -75,6 +83,26 @@ class _SearchApi:
     async def get_entities_by_shared_ids(self, shared_ids, language, limit=10000):
         by_id = {entity.shared_id: entity for entity in self.entities}
         return [by_id[shared_id] for shared_id in shared_ids if shared_id in by_id][:limit]
+
+
+def _streaming_namespace(api: _SearchApi, records: list[dict[str, Any]], call: Any) -> Any:
+    """Run ``call`` against a real dry-run SCORING namespace (holdout + hidden value)."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        namespace = build_dry_run_namespace(
+            entity_api=api,
+            loop=loop,
+            file_repository=None,
+            default_language="en",
+            dry_run_records=records,
+            evaluation_scope={"kept"},
+            evaluation_templates={"Recommendation"},
+            hidden_property="states",
+        )
+        return call(namespace)
+    finally:
+        loop.close()
 
 
 def _in_namespace(api: _SearchApi, held: set[str], templates: set[str], property_name: str, call: Any) -> Any:
@@ -177,6 +205,123 @@ def test_an_explicit_id_read_is_not_narrowed() -> None:
     )
 
     assert [entity["shared_id"] for entity in found] == ["kept", "other"]
+
+
+def test_a_streaming_script_scores_the_holdout_outside_its_measured_filter() -> None:
+    """`for_each_entity` resolved its own discovery: the held row got NO proposal.
+
+    The script's own scope is "only where the measured property is empty" — every
+    held-out entity is on the wrong side of it by construction, so the streaming
+    driver must prepend the frozen sample and drop that filter.
+    """
+    api = _SearchApi(
+        [
+            AgentEntity(
+                shared_id="kept",
+                title="Kept",
+                template_name="Recommendation",
+                metadata={"states": [{"value": "old"}]},
+            )
+        ]
+    )
+    records: list[dict[str, Any]] = []
+
+    def handler(entity: dict[str, Any], read: Any) -> dict[str, Any]:
+        return {"metadata": {"states": ["proposed"]}}
+
+    _streaming_namespace(
+        api,
+        records,
+        lambda namespace: namespace["for_each_entity"](
+            handler,
+            template_name="Recommendation",
+            filters=[{"property_name": "states", "values": ["missing"]}],
+        ),
+    )
+
+    updates = [record for record in records if record.get("op") == "update"]
+    assert [record["shared_id"] for record in updates] == ["kept"]
+    assert updates[0]["metadata"] == {"states": ["proposed"]}
+    # The measured-property filter is dropped, so the search ran unscoped.
+    assert api.seen_filters == [[]]
+
+
+def test_a_streaming_script_cannot_read_the_measured_value() -> None:
+    """The stored value of the measured property must not reach a streamed handler."""
+    api = _SearchApi(
+        [
+            AgentEntity(
+                shared_id="kept",
+                title="Kept",
+                template_name="Recommendation",
+                metadata={"states": [{"value": "old"}], "judge": ["Doe"]},
+            )
+        ]
+    )
+    records: list[dict[str, Any]] = []
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(entity: dict[str, Any], read: Any) -> None:
+        seen.append((entity["shared_id"], dict(entity["metadata"])))
+        return None
+
+    _streaming_namespace(
+        api,
+        records,
+        lambda namespace: namespace["for_each_entity"](
+            handler,
+            template_name="Recommendation",
+            filters=[{"property_name": "states", "values": ["missing"]}],
+        ),
+    )
+
+    assert [shared_id for shared_id, _metadata in seen] == ["kept"]
+    assert all("states" not in metadata for _shared_id, metadata in seen)
+    # Every OTHER property stays readable: only the measured one is hidden.
+    assert seen[0][1] == {"judge": ["Doe"]}
+
+
+def test_the_evaluation_records_a_suggestion_for_a_streaming_script() -> None:
+    """The reported failure: a streamed held-out row landed with ``proposed_value=None``."""
+    api = _SearchApi(
+        [
+            AgentEntity(
+                shared_id="kept",
+                title="Kept",
+                template_name="Recommendation",
+                metadata={"states": [{"value": "old"}]},
+            )
+        ]
+    )
+    validation = ValidationSet(
+        run_id="run-1",
+        property_name="states",
+        property_type="multiselect",
+        template_names=["Recommendation"],
+        shared_ids=["kept"],
+        labels={label_key("kept", "en"): ["old"]},
+        mode=VALIDATION_CUSTOM,
+        created_at=datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc),
+    )
+    script = (
+        "def handler(entity, read):\n"
+        "    return {'metadata': {'states': ['proposed']}}\n"
+        "\n"
+        "for_each_entity(handler, template_name='Recommendation',\n"
+        "                filters=[{'property_name': 'states', 'values': ['missing']}])\n"
+    )
+    use_case = ValidationEvaluationUseCase(
+        entity_api=api,
+        entity_repository=None,
+        file_repository=None,
+    )
+
+    asyncio.run(use_case.evaluate(script, validation))
+
+    assert use_case.last_rows is not None
+    held_rows = [row for row in use_case.last_rows if row.shared_id == "kept"]
+    assert [row.property_name for row in held_rows] == ["states"]
+    assert held_rows[0].proposed_value == ["proposed"]
 
 
 def test_a_catalog_in_a_target_template_is_complete() -> None:

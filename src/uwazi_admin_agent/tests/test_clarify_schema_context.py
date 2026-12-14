@@ -7,9 +7,12 @@ live fetch against a real instance is the web driver's responsibility (same
 validation path as the other live-wired use cases).
 """
 
+from datetime import date
+
 from uwazi_admin_agent.domain.prompt_understanding import PromptUnderstanding  # noqa: F401 — import sanity
 from uwazi_admin_agent.use_cases.clarify_schema_context import (
     fetch_schema_context,
+    render_current_date,
     render_schema,
     render_template,
 )
@@ -106,6 +109,32 @@ def test_render_schema_language_section_distinguishes_unavailable_from_empty() -
     empty = render_schema([], [], [])
     assert "- (none configured)" in empty
     assert "unavailable" not in empty
+
+
+def test_render_current_date_states_today_and_the_present_rule() -> None:
+    """The agent had no notion of "now", so it called today's date future.
+
+    The block must carry the concrete day AND the rule that removes the false
+    future-date question.
+    """
+    block = render_current_date(date(2026, 12, 14))
+    assert "CURRENT DATE" in block
+    assert "Today is 2026-12-14 (Monday)." in block
+    assert "ON OR BEFORE today is PRESENT or PAST" in block
+    assert "STRICTLY AFTER today is in the future" in block
+
+
+def test_render_schema_embeds_the_current_date() -> None:
+    block = render_schema([_template("A", _prop("x"))], [], today=date(2026, 12, 14))
+    assert "CURRENT DATE" in block
+    assert "2026-12-14" in block
+
+
+def test_fetch_schema_context_no_deps_still_carries_the_current_date() -> None:
+    import asyncio
+
+    text = asyncio.run(fetch_schema_context(None))
+    assert "CURRENT DATE" in text
 
 
 def test_render_schema_empty_sections_renders_none_placeholders() -> None:

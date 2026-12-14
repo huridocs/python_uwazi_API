@@ -7,8 +7,9 @@ re-exported here, so callers keep importing from the same package.
 from __future__ import annotations
 
 from uwazi_admin_agent.drivers.runtime import build_audit_log, build_backup_store, build_runtime
+from uwazi_admin_agent.use_cases.apply_suggestions_use_case import ApplyWriteError
 
-from .apply import _apply_use_case, apply_outcomes
+from .apply import ApplyRefusedError, _apply_use_case, apply_outcomes
 from .chat import clarify_prompt, compact_chat
 from .documents import (
     _instance_languages,
@@ -199,6 +200,8 @@ __all__ = [
     "relationship_candidates",
     "basis_values",
     "get_entity_basis",
+    "ApplyRefusedError",
+    "ApplyWriteError",
     "_apply_use_case",
     "apply_outcomes",
     "add_validation_sample",

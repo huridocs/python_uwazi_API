@@ -55,6 +55,10 @@ from loguru import logger
 from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE, MAX_ENTITIES_READ_PER_PASS
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory, current_rss_mb
+from uwazi_admin_agent.use_cases.script_exec_namespace.scope import (
+    evaluation_filters,
+    strip_measured_property,
+)
 from uwazi_agent.domain.agent_search_filter import AgentSearchFilter
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 
@@ -142,7 +146,7 @@ def _update_payload(view: dict[str, Any], outcome: dict[str, Any], language: str
         # HTTP (that phase grew to 8 GB on a real pass).
         "_current": {
             "metadata": view["metadata"],
-            "title": view["title"],
+            "title": view.get("title"),
             "template_name": view["template_name"],
             "language": language,
             "creation_date": view.get("creation_date"),
@@ -180,7 +184,7 @@ def _record_outcome(
         namespace["record_skipped"](
             shared_id,
             str(outcome["skip"]),
-            title=view["title"],
+            title=view.get("title"),
             template_name=view["template_name"] or None,
             detail=outcome.get("detail"),
             basis=outcome.get("basis"),
@@ -207,7 +211,7 @@ def _record_outcome(
         namespace["record_skipped"](
             shared_id,
             str(outcome.get("reason") or "no_match"),
-            title=view["title"],
+            title=view.get("title"),
             template_name=view["template_name"] or None,
             detail=outcome.get("detail"),
             context=outcome.get("context"),
@@ -221,7 +225,7 @@ def _record_outcome(
         # A create has no shared_id (Uwazi assigns it); the source entity's own
         # id is provenance, not an input.
         payload.pop("shared_id", None)
-        payload["title"] = outcome.get("title") or view["title"]
+        payload["title"] = outcome.get("title") or view.get("title")
         namespace["create_entities"]([payload], language)
         summary["recorded"] += 1
         summary["processed"] += 1
@@ -257,6 +261,9 @@ def build_for_each_entity_helper(
     target_shared_id: str | None = None,
     entity_dates: EntityDateScope | None = None,
     on_progress: Callable[[int], None] | None = None,
+    evaluation_scope: set[str] | None = None,
+    evaluation_templates: set[str] | None = None,
+    hidden_property: str | None = None,
 ) -> Callable[..., dict[str, Any]]:
     """Build the ``for_each_entity`` bound into a namespace (real or dry-run).
 
@@ -275,9 +282,23 @@ def build_for_each_entity_helper(
     ``on_progress`` receives the number of entities each page read, so the pass
     row's ``entities_done`` ticks while a long stream runs (the operator sees the
     task moving instead of a spinner).
+
+    ``evaluation_scope``/``evaluation_templates`` are the SCORING pass's frozen
+    sample: those entities are dispatched FIRST, on top of the read budget, and
+    the discovery's filter on the measured property is dropped (see
+    :func:`~uwazi_admin_agent.use_cases.script_exec_namespace.scope.evaluation_filters`).
+    The streaming path used to resolve its discovery directly and so never saw
+    them: every held-out row came back with ``proposed_value=None``.
+
+    ``hidden_property`` is the measured property whose STORED value no read may
+    return (see ``strip_measured_property``): it applies here too, in the
+    production planning pass as well, so a streamed script cannot restate the
+    value the score compares it against.
     """
     scope = set(entity_scope) if entity_scope is not None else None
     excluded = set(exclude_scope or ())
+    held_ids = set(evaluation_scope or ())
+    held_templates = set(evaluation_templates or ())
 
     if entity_api is None:
 
@@ -328,6 +349,13 @@ def build_for_each_entity_helper(
         size = max(1, min(int(batch_size or BATCHED_READ_CHUNK_SIZE), MAX_PAGE_SIZE))
         budget = max(1, int(max_entities or MAX_ENTITIES_READ_PER_PASS))
         coerced = coerce_search_filters(list(filters) if filters else None)
+        # The scoring pass: this template owns part of the frozen sample, so the
+        # script's own "only where the measured property is empty" scope is
+        # replaced by "these exact entities" (every held entity is on the wrong
+        # side of that filter by construction).
+        held = held_ids if not held_templates or template_name in held_templates else set()
+        if held:
+            coerced = evaluation_filters(coerced, hidden_property) or []
 
         summary: dict[str, Any] = {
             "processed": 0,
@@ -342,6 +370,9 @@ def build_for_each_entity_helper(
         reads = namespace
         reported = 0
         pending_updates: list[dict[str, Any]] = []
+        #: Ids already dispatched in this call: the frozen sample goes first, so
+        #: the discovery page that contains it must not process it twice.
+        already: set[str] = set()
 
         def _flush_updates() -> None:
             if not pending_updates:
@@ -349,13 +380,23 @@ def build_for_each_entity_helper(
             namespace["update_entities"](pending_updates, lang)
             pending_updates.clear()
 
-        def _dispatch(entity: dict[str, Any]) -> None:
+        def _dispatch(entity: dict[str, Any], *, from_holdout: bool = False) -> None:
             view = _entity_view(entity, lang)
-            if not view["shared_id"] or not _visible(view["shared_id"]):
+            if hidden_property:
+                view = strip_measured_property(view, hidden_property)
+            if not view["shared_id"]:
                 return
-            if entity_dates is not None and not entity_dates.matches(view.get("creation_date")):
-                summary["filtered"] += 1
-                return
+            if from_holdout:
+                # The frozen sample is already the set being scored: it was
+                # date-scoped when it was sampled and it is never scoped/excluded
+                # by the script's own discovery rules.
+                already.add(view["shared_id"])
+            else:
+                if view["shared_id"] in already or not _visible(view["shared_id"]):
+                    return
+                if entity_dates is not None and not entity_dates.matches(view.get("creation_date")):
+                    summary["filtered"] += 1
+                    return
             check_pass_memory()
             try:
                 outcome = handler(view, EntityReader(view["shared_id"], lang, reads))
@@ -372,7 +413,7 @@ def build_for_each_entity_helper(
                 namespace["record_skipped"](
                     view["shared_id"],
                     "extraction_error",
-                    title=view["title"],
+                    title=view.get("title"),
                     template_name=view["template_name"] or None,
                     detail=f"{type(exc).__name__}: {exc}",
                 )
@@ -388,10 +429,36 @@ def build_for_each_entity_helper(
             summary["elapsed"] = round(time.monotonic() - started, 1)
             return summary
 
+        if held:
+            # Read the sample THROUGH the namespace, so the measured-property
+            # guard and the evaluation wrappers apply exactly as they do for a
+            # script that calls the helper directly.
+            fetch = reads.get("query_entities")
+            sample: list[dict[str, Any]] = []
+            if callable(fetch):
+                fetched = fetch(mode="by_ids", language=lang, limit=len(held), shared_ids=sorted(held))
+                if isinstance(fetched, str):
+                    logger.warning("for_each_entity: could not read the held-out sample: {}", fetched)
+                elif isinstance(fetched, list):
+                    sample = [entity for entity in fetched if isinstance(entity, dict)]
+            else:
+                for shared_id in sorted(held):
+                    sample.extend(_read_one(shared_id, entity_api=entity_api, loop=loop, language=lang))
+            for entity in sample:
+                template = str(entity.get("template_name") or "")
+                if template and template != template_name:
+                    continue
+                summary["read"] += 1
+                _dispatch(entity, from_holdout=True)
+            _flush_updates()
+            if on_progress is not None and sample:
+                on_progress(len(sample))
+
         offset = 0
+        streamed = 0
         exhausted = False
-        while offset < MAX_RESULT_WINDOW and summary["read"] < budget:
-            want = min(size, budget - summary["read"], MAX_RESULT_WINDOW - offset)
+        while offset < MAX_RESULT_WINDOW and streamed < budget:
+            want = min(size, budget - streamed, MAX_RESULT_WINDOW - offset)
             if want <= 0:
                 break
             check_pass_memory()
@@ -412,6 +479,7 @@ def build_for_each_entity_helper(
                 exhausted = True
                 break
             summary["read"] += len(entities)
+            streamed += len(entities)
             for entity in entities:
                 _dispatch(entity)
             # One bulk write per page (not per entity): the recorder/write path
@@ -423,8 +491,8 @@ def build_for_each_entity_helper(
             # ``entities`` (the whole page) goes out of scope here and is
             # dropped before the next request: this is the memory bound.
             offset += len(entities)
-            if reported == 0 or summary["read"] - reported >= 500:
-                reported = summary["read"]
+            if reported == 0 or streamed - reported >= 500:
+                reported = streamed
                 logger.info(
                     "for_each_entity: {} read, {} processed, {} recorded, {} skipped, {} failed, rss={:.0f}MB ({:.1f}s)",
                     summary["read"],
