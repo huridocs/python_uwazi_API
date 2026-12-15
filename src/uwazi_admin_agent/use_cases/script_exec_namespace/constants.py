@@ -90,6 +90,7 @@ _STDLIB: dict[str, Any] = {
     "re": NamedNamespace(
         sub=re.sub,
         findall=re.findall,
+        finditer=re.finditer,
         search=re.search,
         match=re.match,
         split=re.split,

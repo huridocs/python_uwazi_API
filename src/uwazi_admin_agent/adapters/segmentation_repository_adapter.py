@@ -57,18 +57,15 @@ class UwaziSegmentationRepository(SegmentationRepositoryPort):
 
     @override
     async def get_by_shared_id(self, shared_id: str, language: str) -> Segmentation:
-        def _configured_file_languages() -> list[str]:
-            """File-language codes for the languages configured on the instance.
+        def _configured_languages() -> list[str]:
+            """The instance's configured entity-language keys.
 
-            ``FileService.get_segmentation`` matches documents by
-            ``LANGUAGE_TO_FILE_LANGUAGE`` (``es``→``spa``, …), so each configured
-            key is translated; keys outside the mapping are tried verbatim (an
-            instance may carry LCID keys like ``deu`` directly).
+            ``FileService.get_segmentation`` expects those keys and maps them to
+            document file languages itself (``es``→``spa``). Translating them
+            here as well handed it a code it rejects as unsupported, so a
+            document uploaded in another language was never found on fallback.
             """
-            return [
-                LANGUAGE_TO_FILE_LANGUAGE.get(key, key)
-                for key in (lang.key for lang in self._client.settings.get_languages())
-            ]
+            return [lang.key for lang in self._client.settings.get_languages() if getattr(lang, "key", "")]
 
         try:
             return self._client.files.get_segmentation(shared_id, language)
@@ -77,7 +74,7 @@ class UwaziSegmentationRepository(SegmentationRepositoryPort):
             # configured languages (an entity often carries a PDF only in the
             # language it was uploaded in). Retry the configured languages
             # instead of failing outright.
-            configured = await asyncio.to_thread(_configured_file_languages)
+            configured = await asyncio.to_thread(_configured_languages)
             for candidate in language_candidates(language, configured)[1:]:
                 try:
                     return self._client.files.get_segmentation(shared_id, candidate)

@@ -51,11 +51,11 @@ class _Client:
 
 
 def test_get_by_shared_id_falls_back_to_configured_language() -> None:
-    client = _Client(ok="spa")
+    client = _Client(ok="es")
     repo = UwaziSegmentationRepository(client)  # type: ignore[arg-type]
     result = asyncio.run(repo.get_by_shared_id("abc", "eng"))
-    assert result == "SEG-spa"
-    assert client.files.calls == ["eng", "fra", "spa"]
+    assert result == "SEG-es"
+    assert client.files.calls == ["eng", "fr", "es"]
 
 
 def test_get_by_shared_id_succeeds_on_requested_language_without_settings_call() -> None:
@@ -82,4 +82,4 @@ def test_get_by_shared_id_reraises_when_no_language_has_a_document() -> None:
     repo = UwaziSegmentationRepository(client)  # type: ignore[arg-type]
     with pytest.raises(SegmentationNotFoundError):
         asyncio.run(repo.get_by_shared_id("abc", "en"))
-    assert client.files.calls == ["en", "fra", "spa"]
+    assert client.files.calls == ["en", "fr", "es"]

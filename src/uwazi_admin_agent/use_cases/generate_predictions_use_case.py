@@ -524,14 +524,23 @@ class GeneratePredictionsUseCase:
         if processing is not None:
             records = records_in_scope(records, processing)
             if error is None and not aborted:
-                kept_change_ops = sum(1 for record in records if str(record.get("op") or "") in TABLE_CHANGE_OPS)
-                kept_skipped = any(str(record.get("op") or "") == SKIPPED_OP for record in records)
-                if raw_change_ops and not kept_change_ops and not kept_skipped:
-                    if not processing:
-                        # Every entity of the change scope is in the validation holdout:
-                        # the production table is empty by design, not a script failure.
-                        scope_all_held_out = True
-                    else:
+                if not processing:
+                    # Every entity of the change population is in the validation
+                    # holdout (or no longer in the task scope): the production
+                    # table is empty by design, not a script failure. This must
+                    # not depend on ``raw_change_ops`` — a script using
+                    # ``for_each_entity`` sees the empty processing scope and
+                    # records only its summary info row, which the intent gate
+                    # would otherwise refuse as a failed generation.
+                    scope_all_held_out = True
+                    logger.info(
+                        "prediction pass run={}: change population is empty; accepting an empty production table",
+                        run_id,
+                    )
+                else:
+                    kept_change_ops = sum(1 for record in records if str(record.get("op") or "") in TABLE_CHANGE_OPS)
+                    kept_skipped = any(str(record.get("op") or "") == SKIPPED_OP for record in records)
+                    if raw_change_ops and not kept_change_ops and not kept_skipped:
                         sample = ", ".join(sorted(processing)[:5])
                         message = (
                             f"The script recorded {raw_change_ops} change operation(s), but none for the "

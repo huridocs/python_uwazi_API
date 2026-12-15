@@ -24,6 +24,7 @@ selector's order for ``filter``) and ids are deduplicated.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from loguru import logger
@@ -88,18 +89,24 @@ def _is_blank(value: Any) -> bool:
     return False
 
 
-def _run_selector(entity_api: EntityApiPort, code: str) -> Any:
-    """Execute a task-scope selector on its own event loop (worker thread)."""
+def _run_selector(entity_api: EntityApiPort, code: str) -> tuple[Any, dict[str, tuple[str, Any]]]:
+    """Execute a task-scope selector on its own event loop (worker thread).
+
+    Returns the selector's ``result`` plus the compact ``(template_name,
+    creation_date)`` identities of every entity its read helpers observed, so
+    the caller can filter without re-fetching each id one-by-one.
+    """
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
+    observed: dict[str, tuple[str, Any]] = {}
     try:
-        namespace = build_validation_selector_namespace(entity_api, loop)
+        namespace = build_validation_selector_namespace(entity_api, loop, observed)
         _result, error = run_script_sync(code, namespace)
     finally:
         loop.close()
     if error is not None:
         raise ValueError(f"the task scope selector failed: {error.strip().splitlines()[0]}")
-    return namespace.get("result")
+    return namespace.get("result"), observed
 
 
 def _full_template_entities(entity_api: EntityApiPort, template_name: str, language: str) -> list[dict[str, Any]]:
@@ -123,16 +130,48 @@ def _full_template_entities(entity_api: EntityApiPort, template_name: str, langu
     return [entity for entity in result if isinstance(entity, dict)]
 
 
-async def _fetch_by_ids(entity_api: EntityApiPort, shared_ids: list[str], language: str) -> list[Any]:
-    """Fetch the selector's named ids; a failed lookup drops the missing ids only."""
+_IDENTITY_FETCH_CHUNK: int = 50
+
+
+async def _fetch_identities(
+    entity_api: EntityApiPort,
+    shared_ids: list[str],
+    language: str,
+) -> dict[str, tuple[str, Any]]:
+    """Fetch identities for ids the selector named without reading them.
+
+    Chunks the fallback reads so at most ``_IDENTITY_FETCH_CHUNK`` entities are
+    in memory at once and returns only ``(template_name, creation_date)`` per
+    id. A failed lookup drops the missing ids only (the caller treats absent
+    ids as unreadable and omits them).
+    """
+    found: dict[str, tuple[str, Any]] = {}
     if not shared_ids:
-        return []
+        return found
+    started = time.monotonic()
+    done = 0
     try:
-        fetched = await entity_api.get_entities_by_shared_ids(list(shared_ids), language, limit=len(shared_ids))
+        for offset in range(0, len(shared_ids), _IDENTITY_FETCH_CHUNK):
+            chunk = shared_ids[offset : offset + _IDENTITY_FETCH_CHUNK]
+            entities = await entity_api.get_entities_by_shared_ids(chunk, language, limit=len(chunk))
+            for entity in entities:
+                shared_id = _shared_id(entity)
+                if not shared_id or shared_id in found:
+                    continue
+                found[shared_id] = (_template_name(entity), _creation_date(entity))
+            previous_done = done
+            done = offset + len(chunk)
+            if done // 500 > previous_done // 500 or done >= len(shared_ids):
+                logger.info(
+                    "task scope: fetched {}/{} selected entities ({:.1f}s)",
+                    done,
+                    len(shared_ids),
+                    time.monotonic() - started,
+                )
     except Exception as exc:  # noqa: BLE001 — an unreadable id is dropped, not fatal
         logger.warning("task scope: could not read the selected entities: {}", exc)
-        return []
-    return list(fetched)
+        return {}
+    return found
 
 
 async def resolve_task_scope(
@@ -195,22 +234,28 @@ async def resolve_task_scope(
         code = config.selector_code.strip()
         if not code:
             raise ValueError("filter task scope has no selector code")
-        raw = await asyncio.to_thread(_run_selector, entity_api, code)
+        raw, observed = await asyncio.to_thread(_run_selector, entity_api, code)
         selected = selector_shared_ids(raw)
         by_id: dict[str, Any] = dict(selector_entity_dicts(raw))
-        missing = [shared_id for shared_id in selected if shared_id not in by_id]
-        for entity in await _fetch_by_ids(entity_api, missing, config.language):
-            shared_id = _shared_id(entity)
-            if shared_id:
-                by_id.setdefault(shared_id, entity)
+        identities: dict[str, tuple[str, Any]] = {}
+        for shared_id, entity in by_id.items():
+            identities.setdefault(shared_id, (_template_name(entity), _creation_date(entity)))
+        for shared_id in selected:
+            if shared_id not in identities and shared_id in observed:
+                identities[shared_id] = observed[shared_id]
+        by_id.clear()
+        observed.clear()
+        missing = [shared_id for shared_id in selected if shared_id not in identities]
+        identities.update(await _fetch_identities(entity_api, missing, config.language))
         ids = []
         for shared_id in selected:
-            entity = by_id.get(shared_id)
-            if entity is None:
+            identity = identities.get(shared_id)
+            if identity is None:
                 continue
-            if _template_name(entity).casefold() not in allowed_templates:
+            template_name, creation_date = identity
+            if template_name.casefold() not in allowed_templates:
                 continue
-            if not _matches_dates(entity, entity_dates):
+            if entity_dates is not None and not entity_dates.matches(creation_date):
                 continue
             ids.append(shared_id)
         return ids

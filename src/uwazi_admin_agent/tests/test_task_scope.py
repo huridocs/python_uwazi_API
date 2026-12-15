@@ -37,6 +37,7 @@ class InMemoryEntityApi(EntityApiPort):
     def __init__(self, entities: list[AgentEntity], templates: list[str] | None = None) -> None:
         self._entities = list(entities)
         self._templates = list(templates or sorted({entity.template_name for entity in entities}))
+        self.by_id_calls: list[list[str]] = []
 
     async def create_entities(self, entities: list[AgentEntityCreate], language: str) -> list[AgentEntityMutationResult]:
         return [AgentEntityMutationResult(success=True, shared_id=f"new-{index}") for index, _e in enumerate(entities)]
@@ -44,6 +45,7 @@ class InMemoryEntityApi(EntityApiPort):
     async def get_entities_by_shared_ids(
         self, shared_ids: list[str], language: str, limit: int = 10000
     ) -> list[AgentEntity]:
+        self.by_id_calls.append(list(shared_ids))
         wanted = list(shared_ids)
         by_id = {entity.shared_id: entity for entity in self._entities}
         return [by_id[shared_id] for shared_id in wanted if shared_id in by_id][:limit]
@@ -201,6 +203,52 @@ def test_filter_mode_keeps_selector_order_and_filters_template_and_dates() -> No
     ids = asyncio.run(resolve_task_scope(api, config, entity_dates=WINDOW))
 
     assert ids == ["b", "a"]
+
+
+def test_filter_mode_reuses_entities_the_selector_already_read() -> None:
+    api = InMemoryEntityApi(
+        [
+            _entity("a", template="T", created="2024-05-01"),
+            _entity("b", template="T", created="2022-05-01"),
+            _entity("c", template="Other", created="2024-05-01"),
+        ]
+    )
+    code = 'docs = query_entities_full(mode="by_template", template_name="T")\nresult = [d["shared_id"] for d in docs]\n'
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["T"],
+        target_property="states",
+        scope_filter="whatever",
+        selector_code=code,
+        language="en",
+    )
+
+    ids = asyncio.run(resolve_task_scope(api, config, entity_dates=WINDOW))
+
+    assert ids == ["a"]
+    assert api.by_id_calls == []
+
+
+def test_filter_mode_fetches_unread_ids_in_bounded_chunks() -> None:
+    entities = [_entity(f"e-{index:03d}") for index in range(120)]
+    api = InMemoryEntityApi(entities)
+    selector_ids = list(reversed([entity.shared_id for entity in entities]))
+    code = f"result = {selector_ids!r}\n"
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["T"],
+        target_property="states",
+        scope_filter="whatever",
+        selector_code=code,
+        language="en",
+    )
+
+    ids = asyncio.run(resolve_task_scope(api, config, entity_dates=WINDOW))
+
+    assert ids == selector_ids
+    assert len(api.by_id_calls) == 3
+    assert all(len(call) <= 50 for call in api.by_id_calls)
+    assert sorted(sid for call in api.by_id_calls for sid in call) == sorted(selector_ids)
 
 
 def test_template_names_are_canonicalized_case_insensitively() -> None:

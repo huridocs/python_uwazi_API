@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +21,28 @@ from uwazi_agent.ports.entity_api_port import EntityApiPort
 
 from .constants import _BY_IDS_CHUNK, _SEARCH_MODES, NamedNamespace
 from .scope import full_mode_usage_error
+
+
+def _record_identities(
+    observed: dict[str, tuple[str, Any]] | None,
+    entities: Iterable[Any],
+) -> None:
+    """Record compact entity identities for a caller that reads through this namespace.
+
+    Pure bookkeeping: stores only ``(template_name, creation_date)`` per
+    ``shared_id`` so a caller (the task-scope harness) can filter entities it
+    already read without re-fetching every id one-by-one. Never stores the
+    entity, its metadata, or a dict copy. First write wins for a given id.
+    """
+    if observed is None:
+        return
+    for entity in entities:
+        shared_id = str(getattr(entity, "shared_id", "") or "").strip()
+        if not shared_id or shared_id in observed:
+            continue
+        template_name = str(getattr(entity, "template_name", "") or "").strip()
+        creation_date = getattr(entity, "creation_date", None)
+        observed[shared_id] = (template_name, creation_date)
 
 
 def filter_entities_by_date_scope(entities: list[AgentEntity], scope: EntityDateScope | None) -> list[AgentEntity]:
@@ -126,6 +149,7 @@ def _real_sync_query_entities_factory(
     discovery_scope: set[str] | None = None,
     discovery_templates: set[str] | None = None,
     max_read_entities: int | None = None,
+    observed: dict[str, tuple[str, Any]] | None = None,
 ) -> Any:
     """Build the sync, real-scoped ``query_entities`` that actually calls EntityApiPort.
 
@@ -172,6 +196,7 @@ def _real_sync_query_entities_factory(
                 entities = loop.run_until_complete(
                     entity_api.get_entities_by_shared_ids(shared_ids=chunk, language=language, limit=len(chunk))
                 )
+                _record_identities(observed, entities)
                 dumped.extend(e.model_dump() for e in entities)
                 logger.info(
                     "script query_entities by_ids: {}/{} ids -> {} entities so far ({:.1f}s)",
@@ -191,6 +216,7 @@ def _real_sync_query_entities_factory(
             return outcome
         filtered = filter_search_result_by_date_scope(outcome, entity_dates)
         filtered = filter_search_result_by_discovery_scope(filtered, discovery_scope, discovery_templates, template_name)
+        _record_identities(observed, filtered._all_entities)
         result = build_search_result_view(filtered)
         seen += len(result.summary.shared_ids)
         return result
@@ -205,6 +231,7 @@ def _real_full_entities_factory(
     discovery_scope: set[str] | None = None,
     discovery_templates: set[str] | None = None,
     max_read_entities: int | None = None,
+    observed: dict[str, tuple[str, Any]] | None = None,
 ) -> Any:
     """Build the sync, real ``query_entities_full`` that actually calls EntityApiPort.
 
@@ -246,6 +273,7 @@ def _real_full_entities_factory(
             return outcome
         filtered = filter_search_result_by_date_scope(outcome, entity_dates)
         filtered = filter_search_result_by_discovery_scope(filtered, discovery_scope, discovery_templates, template_name)
+        _record_identities(observed, filtered._all_entities)
         entities = build_full_entities_view(filtered)
         seen += len(entities)
         return entities

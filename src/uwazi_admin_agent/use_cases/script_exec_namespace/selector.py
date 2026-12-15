@@ -29,11 +29,20 @@ from .reads import _real_full_entities_factory, _real_sync_query_entities_factor
 _SELECTOR_STDLIB: dict[str, Any] = {name: module for name, module in _STDLIB.items() if name != "random"}
 
 
-def build_validation_selector_namespace(entity_api: EntityApiPort, loop: asyncio.AbstractEventLoop) -> dict[str, Any]:
-    """The exec namespace for one selector snippet: reads only."""
+def build_validation_selector_namespace(
+    entity_api: EntityApiPort,
+    loop: asyncio.AbstractEventLoop,
+    observed: dict[str, tuple[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The exec namespace for one selector snippet: reads only.
+
+    ``observed`` (optional) is filled with compact ``(template_name,
+    creation_date)`` identities for every entity the bound read helpers return,
+    so the caller can filter what the selector read without re-fetching ids.
+    """
     return {
-        "query_entities": _real_sync_query_entities_factory(entity_api, loop),
-        "query_entities_full": _real_full_entities_factory(entity_api, loop),
+        "query_entities": _real_sync_query_entities_factory(entity_api, loop, observed=observed),
+        "query_entities_full": _real_full_entities_factory(entity_api, loop, observed=observed),
         **_SELECTOR_STDLIB,
         "__builtins__": SAFE_BUILTINS,
     }

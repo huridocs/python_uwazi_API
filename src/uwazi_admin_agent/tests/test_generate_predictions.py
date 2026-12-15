@@ -488,6 +488,39 @@ result = "ok"
     assert "change population" in (failed_pass.error or "")
 
 
+def test_an_empty_processing_scope_accepts_a_changes_plan_as_empty_by_design(
+    store: SqliteSuggestionStore,
+) -> None:
+    """Every task entity is in the validation holdout: no production row can exist.
+
+    ``for_each_entity`` sees the empty processing scope and records only its
+    summary info row. That is the deliberate result, not a failed generation,
+    so the intent gate must accept it instead of refusing a ``changes`` plan.
+    """
+    script = """
+def handle(entity, read):
+    return {"metadata": {"excerpt": [{"value": "A"}]}}
+
+for_each_entity(handle, template_name="Case")
+add_info("recorded 0 suggestions", keep=True)
+result = "0 recorded"
+"""
+    pass_row = asyncio.run(
+        _use_case(store).run(
+            script,
+            "held-out",
+            _budget(),
+            plan_kind="changes",
+            processing_scope=[],
+            exclude_scope={"s1", "s2", "s3"},
+        )
+    )
+    assert pass_row.status == PredictionAttemptStatus.COMPLETED
+    assert pass_row.refused_commit is False
+    rows, _total = store.query("held-out", SuggestionFilter())
+    assert not [row for row in rows if row.op == "update"]
+
+
 def test_processing_scope_narrows_script_discovery_to_the_scope(store: SqliteSuggestionStore) -> None:
     script = """
 entities = query_entities_full(mode="by_template", template_name="Case", limit=10)
