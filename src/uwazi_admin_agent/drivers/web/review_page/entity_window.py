@@ -837,6 +837,7 @@ def _suggestion_correction(
     if not evidence and suggestion.op == SKIPPED_OP:
         evidence = skip_reason_label(suggestion.skip_reason)
     return SuggestionCorrection(
+        suggestion_id=suggestion.id,
         shared_id=suggestion.shared_id,
         entity_title=suggestion.entity_title or "",
         template_name=suggestion.template_name,
@@ -846,6 +847,8 @@ def _suggestion_correction(
         current_value=_render_value(suggestion.current_value, property_type, titles),
         proposed_value=_render_value(suggestion.proposed_value, property_type, titles),
         evidence=evidence,
+        op=suggestion.op,
+        detail_key=suggestion.detail_key,
     )
 
 
@@ -874,6 +877,7 @@ def _fix_prompt_clicked(state: dict[str, Any], correction: SuggestionCorrection)
         # `regenerating` state until the new script and table are committed —
         # the same behavior the page menu's prompt chat already has.
         on_run_started=lambda: ui.navigate.to(page_link("/app")),
+        on_feedback_changed=lambda: _refresh_all(state),
         correction=correction,
     )
 

@@ -25,6 +25,7 @@ validation step uses — so both prompts are formatted identically.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -58,12 +59,60 @@ class ChatMessage(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    id: int | None = None
     role: ChatRole
     text: str
     stamp: str = ""  # ISO timestamp, for display
     status: ChatPromptStatus = ChatPromptStatus.PENDING
     questions: list[ClarifyingQuestion] = Field(default_factory=list)
     revised_prompt: str | None = None
+    author: str = ""
+
+
+class PromptThread(BaseModel):
+    """One durable prompt conversation (a task's chat or a fork/copy)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    run_id: str | None = None
+    original_prompt: str
+    baseline_prompt: str
+    created_by: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class PromptVersion(BaseModel):
+    """One applied version of a prompt thread."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int | None = None
+    thread_id: str
+    version_no: int
+    run_id: str | None = None
+    validated_prompt: str
+    message_count: int = 0
+    created_by: str = ""
+    created_at: datetime
+
+
+class PromptThreadSummary(BaseModel):
+    """One row of the prompt-thread library."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    original_prompt: str
+    run_id: str | None = None
+    task_deleted: bool = False
+    created_by: str = ""
+    created_at: datetime
+    updated_at: datetime
+    message_count: int = 0
+    version_count: int = 0
+    latest_version_no: int = 0
 
 
 _HEADINGS: dict[ChatRole, str] = {
@@ -251,70 +300,6 @@ def pending_prompt_count(messages: list[ChatMessage]) -> int:
     return sum(1 for message in messages if message.role is ChatRole.OPERATOR and message.status is ChatPromptStatus.PENDING)
 
 
-def build_compaction_input(messages: list[ChatMessage]) -> str:
-    """The text the compaction LLM receives: the WHOLE chat, labeled (pure).
-
-    It reuses :func:`build_final_prompt_from_chat` — the SAME folding the
-    generation LLM receives — and splits it back into its two parts, so the
-    compactor sees the original prompt (with its resolved clarifications) and
-    the conversation as SEPARATE sections. The compactor needs that split: the
-    conversation alone does not say what the run was, and the original prompt
-    alone does not say what changed.
-    """
-    folded = build_final_prompt_from_chat(messages)
-    head, _, conversation = folded.partition(_CONVERSATION_HEADING)
-    sections: list[str] = []
-    if head.strip():
-        sections.append(f"ORIGINAL PROMPT (with its resolved clarifications):\n{head.strip()}")
-    if conversation.strip():
-        sections.append(f"CONVERSATION:\n{conversation.strip()}")
-    return "\n\n".join(sections)
-
-
-def compacted_history(compacted_text: str, stamp: str = "", *, applied: bool = False) -> list[ChatMessage]:
-    """The chat history AFTER a compaction: ONE operator prompt (pure).
-
-    The compaction replaces the WHOLE conversation with the LLM's rewrite, so
-    the history becomes a single ``OPERATOR`` message holding the final logic:
-    the original prompt, the resolved clarifications and every request are now
-    stated by that one text.
-
-    It is an ``OPERATOR`` message (not a ``SYSTEM`` one) so it stays visible as
-    a PROMPT bubble. ``applied`` says whether that logic was ALREADY part of
-    the script's prompt (every operator request was applied): the compaction
-    rewrites the prompt WITHOUT regenerating the table, so an already-run chat
-    stays "Run" and an unrun one stays "Not run yet".
-    """
-    return [
-        ChatMessage(
-            role=ChatRole.OPERATOR,
-            text=compacted_text.strip(),
-            stamp=stamp,
-            status=ChatPromptStatus.APPLIED if applied else ChatPromptStatus.PENDING,
-        )
-    ]
-
-
-def apply_compaction(messages: list[ChatMessage], compacted_text: str, stamp: str = "") -> list[ChatMessage]:
-    """The chat history with the WHOLE conversation replaced by the rewrite (pure).
-
-    The run's own context survives — the original prompt and its resolved
-    clarifications (the ``SYSTEM`` messages) — because they are what the run
-    IS; the CONVERSATION (every operator request and every clarification turn)
-    is what the compaction collapses into one prompt.
-
-    The compacted prompt's status follows the conversation it replaces: it is
-    ``APPLIED`` when every request it summarizes was already folded into a Run
-    (the compaction changes no logic), and ``PENDING`` when any of them was
-    still waiting for the Run button.
-    """
-    system = [message for message in messages if message.role is ChatRole.SYSTEM]
-    applied = not any(
-        message.role is ChatRole.OPERATOR and message.status is ChatPromptStatus.PENDING for message in messages
-    )
-    return [*system, *compacted_history(compacted_text, stamp, applied=applied)]
-
-
 def build_final_prompt_from_chat(messages: list[ChatMessage]) -> str:
     """The prompt the generation LLM receives: the original + the whole chat.
 
@@ -396,12 +381,12 @@ __all__ = [
     "ChatMessage",
     "ChatPromptStatus",
     "ChatRole",
+    "PromptThread",
+    "PromptThreadSummary",
+    "PromptVersion",
     "append_operator_note",
-    "apply_compaction",
     "build_chat_history",
-    "build_compaction_input",
     "build_final_prompt_from_chat",
-    "compacted_history",
     "discard_message",
     "mark_prompts_applied",
     "parse_conversation",

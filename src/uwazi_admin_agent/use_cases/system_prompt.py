@@ -193,6 +193,15 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
       complete, and the union covers the whole template. Use
       `get_thesauris_by_names` to enumerate the labels to partition by.
 
+      PASS READ BUDGET (20,000 entities): across ALL read helpers in one pass,
+      at most 20,000 entities may be returned in total (partitioning does not
+      multiply this budget). The read past that limit raises
+      `RuntimeError("read budget of 20000 entities exhausted for this pass")`
+      instead of returning a list. Prefer `for_each_entity` (it streams and is
+      scoped by the harness) or narrower filters; only wrap reads in
+      `try/except RuntimeError` when you can still produce the values already
+      collected.
+
       AN EXPLICIT LIMIT IN THE PROMPT IS BINDING. When the operator says "only
       the first 5", "just 5 entities", "start with 2", or any other cap on how
       many entities this run should cover, the script MUST record changes for at

@@ -10,7 +10,7 @@ from uwazi_admin_agent.drivers.runtime import build_audit_log, build_backup_stor
 from uwazi_admin_agent.use_cases.apply_suggestions_use_case import ApplyWriteError
 
 from .apply import ApplyRefusedError, _apply_use_case, apply_outcomes
-from .chat import clarify_prompt, compact_chat
+from .chat import clarify_prompt
 from .documents import (
     _instance_languages,
     basis_values,
@@ -28,6 +28,29 @@ from .drift import (
     get_drift_state,
     refresh_baseline_after_run,
     sync_drift_baseline,
+)
+from .feedback import (
+    PromptThreadDetail,
+    append_prompt_message,
+    apply_feedback_for_run,
+    attach_feedback_to_turn,
+    clone_feedback_as_pending,
+    copy_prompt_thread_to_new_task,
+    delete_prompt_messages,
+    detach_feedback_for_turn,
+    discard_pending_feedback,
+    ensure_prompt_thread,
+    feedback_marks_for_run,
+    fork_prompt_thread,
+    get_prompt_thread,
+    list_all_feedback,
+    list_feedback_for_run,
+    list_pending_feedback,
+    list_prompt_threads,
+    mark_prompt_thread_applied,
+    save_pending_feedback,
+    set_feedback_reasons,
+    update_prompt_message_text,
 )
 from .generation import (
     _plan_outcome_of,
@@ -85,10 +108,12 @@ from .review import (
     set_rejected_values,
     set_selected_values,
 )
+from .review_pack import ReviewPackExport, export_review_pack, import_review_pack
 from .runs import (
     _resolve_titles,
     _run_level_events,
     _touch_counts,
+    copy_task,
     delete_run,
     export_tasks_csv,
     get_execution_history,
@@ -99,7 +124,23 @@ from .runs import (
     list_runs,
     rename_run,
 )
+from .scope import (
+    compile_task_scope,
+    processing_scope_for_run,
+    run_task_scope,
+    task_scope_from_dict,
+    task_scope_to_dict,
+    update_task_scope_text,
+)
 from .table import _scan_drift_report, preflight_selection, update_table_from_uwazi
+from .task_runner import (
+    TaskCreationQueue,
+    TaskOutcome,
+    TaskRequest,
+    creation_queue,
+    run_task_in_worker,
+    waiting_note,
+)
 from .tasks import _task_use_case, build_task_store, task_view
 from .validation import (
     add_validation_sample,
@@ -112,13 +153,14 @@ from .validation import (
     remove_validation_row,
     rescore_run,
     run_validation_config,
+    update_validation_config_text,
     validation_config_from_dict,
     validation_config_from_set,
     validation_config_to_dict,
     validation_store,
     validation_summary,
 )
-from .wiring import _paths, _script_caps_budget, build_suggestion_store, read_run_script
+from .wiring import _paths, _script_caps_budget, build_feedback_store, build_suggestion_store, read_run_script
 
 __all__ = [
     "build_audit_log",
@@ -136,8 +178,33 @@ __all__ = [
     "EntityBackupInfo",
     "BulkRevertOutcome",
     "_paths",
+    "build_feedback_store",
     "build_suggestion_store",
     "read_run_script",
+    "PromptThreadDetail",
+    "ReviewPackExport",
+    "export_review_pack",
+    "import_review_pack",
+    "append_prompt_message",
+    "apply_feedback_for_run",
+    "attach_feedback_to_turn",
+    "clone_feedback_as_pending",
+    "copy_prompt_thread_to_new_task",
+    "delete_prompt_messages",
+    "detach_feedback_for_turn",
+    "discard_pending_feedback",
+    "ensure_prompt_thread",
+    "feedback_marks_for_run",
+    "fork_prompt_thread",
+    "get_prompt_thread",
+    "list_all_feedback",
+    "list_feedback_for_run",
+    "list_pending_feedback",
+    "list_prompt_threads",
+    "mark_prompt_thread_applied",
+    "save_pending_feedback",
+    "set_feedback_reasons",
+    "update_prompt_message_text",
     "_script_caps_budget",
     "_touch_counts",
     "list_runs",
@@ -149,6 +216,7 @@ __all__ = [
     "get_execution_history",
     "get_table_update_time",
     "delete_run",
+    "copy_task",
     "export_tasks_csv",
     "rename_run",
     "get_entity_segmentation",
@@ -157,7 +225,6 @@ __all__ = [
     "resolve_entity_document",
     "fetch_entity_document_bytes",
     "clarify_prompt",
-    "compact_chat",
     "create_and_generate",
     "create_not_planned_tasks",
     "run_auto_scan",
@@ -204,6 +271,12 @@ __all__ = [
     "ApplyWriteError",
     "_apply_use_case",
     "apply_outcomes",
+    "compile_task_scope",
+    "processing_scope_for_run",
+    "run_task_scope",
+    "task_scope_from_dict",
+    "task_scope_to_dict",
+    "update_task_scope_text",
     "add_validation_sample",
     "build_task_store",
     "build_validation_set",
@@ -215,6 +288,7 @@ __all__ = [
     "remove_validation_row",
     "rescore_run",
     "run_validation_config",
+    "update_validation_config_text",
     "validation_config_from_dict",
     "validation_config_from_set",
     "validation_config_to_dict",
@@ -222,6 +296,12 @@ __all__ = [
     "validation_summary",
     "_task_use_case",
     "task_view",
+    "TaskCreationQueue",
+    "TaskOutcome",
+    "TaskRequest",
+    "creation_queue",
+    "run_task_in_worker",
+    "waiting_note",
     "entity_backup_info",
     "revert_entity_rows",
     "entity_is_merge",

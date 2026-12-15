@@ -17,6 +17,7 @@ literal record dicts with no ports, no I/O, and no running instance.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -982,6 +983,43 @@ def score_accuracy(suggestions: list[Suggestion]) -> AccuracySummary:
     return AccuracySummary(matched=matched, mismatched=mismatched, new=new, by_property=by_property)
 
 
+def record_scope_ids(record: dict[str, Any]) -> set[str]:
+    """The sharedIds one dry-run record addresses (pure).
+
+    A processing-scope filter reads this so a population-agnostic script's
+    writes for entities outside the task's change scope never become rows.
+    """
+    op = str(record.get("op") or "")
+    if op == "move_files":
+        named = [str(record.get("to_shared_id") or "")]
+        named.extend(str(source) for source in (record.get("from_shared_ids") or []))
+        return {shared_id for shared_id in named if shared_id}
+    if op == "create_relationships":
+        named = [
+            str(record.get("from_entity_shared_id") or ""),
+            str(record.get("to_entity_shared_id") or ""),
+        ]
+        return {shared_id for shared_id in named if shared_id}
+    if op == "create":
+        source = str(record.get("source_shared_id") or "")
+        return {source} if source else set()
+    shared_id = str(record.get("shared_id") or "")
+    return {shared_id} if shared_id else set()
+
+
+def records_in_scope(records: list[dict[str, Any]], scope: Iterable[str]) -> list[dict[str, Any]]:
+    """Keep the records addressing ``scope``; ``info`` rows always stay (pure).
+
+    A scope-active pass keeps every display-only ``info`` record and every
+    record whose :func:`record_scope_ids` intersects ``scope``; a record naming
+    no entity is dropped while a scope is active.
+    """
+    allowed = set(scope)
+    return [
+        record for record in records if str(record.get("op") or "") == INFO_OP or bool(record_scope_ids(record) & allowed)
+    ]
+
+
 __all__ = [
     "AccuracySummary",
     "MergeOperation",
@@ -990,6 +1028,8 @@ __all__ = [
     "drop_unchanged_property_rows",
     "merge_operations",
     "per_language_split",
+    "record_scope_ids",
+    "records_in_scope",
     "records_to_suggestions",
     "row_language",
     "score_accuracy",

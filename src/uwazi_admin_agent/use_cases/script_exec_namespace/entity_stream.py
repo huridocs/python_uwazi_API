@@ -264,6 +264,7 @@ def build_for_each_entity_helper(
     evaluation_scope: set[str] | None = None,
     evaluation_templates: set[str] | None = None,
     hidden_property: str | None = None,
+    processing_scope: set[str] | None = None,
 ) -> Callable[..., dict[str, Any]]:
     """Build the ``for_each_entity`` bound into a namespace (real or dry-run).
 
@@ -426,6 +427,41 @@ def build_for_each_entity_helper(
                 summary["read"] += 1
                 _dispatch(entity)
             _flush_updates()
+            summary["elapsed"] = round(time.monotonic() - started, 1)
+            return summary
+
+        if processing_scope is not None:
+            # Harness-owned processing scope: dispatch EXACTLY these entities,
+            # through the read helpers so exclusion, hidden-property and
+            # evaluation wrappers apply, and never search the template.
+            requested = sorted(processing_scope)
+            if not requested:
+                summary["elapsed"] = round(time.monotonic() - started, 1)
+                return summary
+            fetch = reads.get("query_entities")
+            if callable(fetch):
+                fetched = fetch(
+                    mode="by_ids",
+                    language=lang,
+                    limit=max(1, len(requested)),
+                    shared_ids=requested,
+                )
+                if isinstance(fetched, str):
+                    logger.warning("for_each_entity: could not read the processing scope: {}", fetched)
+                    summary["elapsed"] = round(time.monotonic() - started, 1)
+                    return summary
+                entities = [entity for entity in fetched if isinstance(entity, dict)] if isinstance(fetched, list) else []
+            else:
+                entities = []
+                for shared_id in requested:
+                    entities.extend(_read_one(shared_id, entity_api=entity_api, loop=loop, language=lang))
+            for entity in entities:
+                _dispatch(entity, from_holdout=True)
+            _flush_updates()
+            summary["read"] = len(entities)
+            summary["truncated"] = False
+            if on_progress is not None and entities:
+                on_progress(len(entities))
             summary["elapsed"] = round(time.monotonic() - started, 1)
             return summary
 

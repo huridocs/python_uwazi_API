@@ -19,6 +19,7 @@ from nicegui import core, ui
 from uwazi_admin_agent.drivers import links
 from uwazi_admin_agent.drivers.web.app.login import _guidance_page, _login_page
 from uwazi_admin_agent.drivers.web.app.page import app_page
+from uwazi_admin_agent.drivers.web.feedback_page import feedback_page
 from uwazi_admin_agent.drivers.web.instances import INSTANCE_URLS
 from uwazi_admin_agent.drivers.web.review_page.page import review_page
 from uwazi_admin_agent.drivers.web.task_page import task_page
@@ -80,6 +81,13 @@ def _task_handler(instance_url: str) -> Callable[[str], None]:
     return handler
 
 
+def _feedback_handler(instance_url: str) -> Callable[[], None]:
+    def handler() -> None:
+        feedback_page(instance_url)
+
+    return handler
+
+
 def register_routes() -> None:
     """Register the guidance page, every instance's pages, and the dummy 404."""
     ui.page("/")(_guidance_page)
@@ -92,6 +100,7 @@ def register_routes() -> None:
             ui.page(f"/{form}")(_login_handler(instance_url))
         canonical = forms[0]
         ui.page(f"/{canonical}/app")(_app_handler(instance_url))
+        ui.page(f"/{canonical}/feedback")(_feedback_handler(instance_url))
         ui.page(f"/{canonical}/review/{{run_id}}")(_review_handler(instance_url))
         ui.page(f"/{canonical}/task/{{task_id}}")(_task_handler(instance_url))
     core.app.add_exception_handler(404, _dummy_page)

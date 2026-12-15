@@ -37,6 +37,31 @@ def filter_entities_by_date_scope(entities: list[AgentEntity], scope: EntityDate
     return [entity for entity in entities if scope.matches(entity.creation_date)]
 
 
+def _restricted_search_result(
+    result: AgentEntitySearchResult,
+    filtered: list[AgentEntity],
+) -> AgentEntitySearchResult:
+    """One search result re-derived from ``filtered`` entities (pure)."""
+    if len(filtered) == len(result._all_entities):
+        return result
+    kept_ids = {entity.shared_id for entity in filtered}
+    examples = [entity for entity in result.examples if entity.shared_id in kept_ids]
+    by_template: dict[str, int] = {}
+    for entity in filtered:
+        if entity.template_name:
+            by_template[entity.template_name] = by_template.get(entity.template_name, 0) + 1
+    summary = AgentEntitySummary(
+        count=len(filtered),
+        by_template=by_template,
+        sample_titles=[entity.title for entity in filtered if entity.title][:3],
+        shared_ids=[entity.shared_id for entity in filtered if entity.shared_id],
+        note=result.summary.note,
+    )
+    restricted = AgentEntitySearchResult(summary=summary, examples=examples)
+    restricted._all_entities = filtered
+    return restricted
+
+
 def filter_search_result_by_date_scope(
     result: AgentEntitySearchResult,
     scope: EntityDateScope | None,
@@ -54,30 +79,53 @@ def filter_search_result_by_date_scope(
     if not all_entities:
         return result
     filtered = filter_entities_by_date_scope(all_entities, scope)
-    if len(filtered) == len(all_entities):
+    return _restricted_search_result(result, filtered)
+
+
+def filter_search_result_by_discovery_scope(
+    result: AgentEntitySearchResult,
+    scope: set[str] | None,
+    templates: set[str] | None = None,
+    template_name: str | None = None,
+) -> AgentEntitySearchResult:
+    """One DISCOVERY search result restricted to the task's change population (pure).
+
+    Applied to discovery modes (``by_template``/``by_filter``/``by_text``) on
+    the TARGET templates only, never to explicit ``by_ids`` reference lookups
+    and never to a reference catalog living in another template: the script's
+    scan sees only the entities it may change, so a population-agnostic bulk
+    scan cannot burn the read budget on out-of-scope rows and miss the scoped
+    entity. The read budget counts the entities the script actually receives
+    (the filtered set), not the raw search hit count.
+    """
+    if scope is None:
         return result
-    kept_ids = {entity.shared_id for entity in filtered}
-    examples = [entity for entity in result.examples if entity.shared_id in kept_ids]
-    by_template: dict[str, int] = {}
-    for entity in filtered:
-        if entity.template_name:
-            by_template[entity.template_name] = by_template.get(entity.template_name, 0) + 1
-    summary = AgentEntitySummary(
-        count=len(filtered),
-        by_template=by_template,
-        sample_titles=[entity.title for entity in filtered if entity.title][:3],
-        shared_ids=[entity.shared_id for entity in filtered if entity.shared_id],
-        note=result.summary.note,
+    if templates is not None:
+        allowed = {str(name).strip().casefold() for name in templates}
+        if str(template_name or "").strip().casefold() not in allowed:
+            return result
+    all_entities = list(result._all_entities)
+    if not all_entities:
+        return result
+    filtered = [entity for entity in all_entities if entity.shared_id in scope]
+    return _restricted_search_result(result, filtered)
+
+
+def _read_budget_error(limit: int) -> RuntimeError:
+    return RuntimeError(
+        f"read budget of {limit} entities exhausted for this pass; "
+        "use for_each_entity(handler) or narrower filters (the budget counts "
+        "the entities returned by this pass's reads)"
     )
-    filtered_result = AgentEntitySearchResult(summary=summary, examples=examples)
-    filtered_result._all_entities = filtered
-    return filtered_result
 
 
 def _real_sync_query_entities_factory(
     entity_api: EntityApiPort,
     loop: asyncio.AbstractEventLoop,
     entity_dates: EntityDateScope | None = None,
+    discovery_scope: set[str] | None = None,
+    discovery_templates: set[str] | None = None,
+    max_read_entities: int | None = None,
 ) -> Any:
     """Build the sync, real-scoped ``query_entities`` that actually calls EntityApiPort.
 
@@ -96,6 +144,7 @@ def _real_sync_query_entities_factory(
     """
 
     seen = 0
+    read_limit = max(1, int(max_read_entities or MAX_ENTITIES_READ_PER_PASS))
 
     def query_entities(
         mode: str,
@@ -109,8 +158,8 @@ def _real_sync_query_entities_factory(
     ) -> Any:
         nonlocal seen
         check_pass_memory()
-        if seen >= MAX_ENTITIES_READ_PER_PASS:
-            return f"Error: read budget of {MAX_ENTITIES_READ_PER_PASS} entities exhausted for this pass."
+        if seen >= read_limit:
+            raise _read_budget_error(read_limit)
         started = time.monotonic()
         if mode == "by_ids":
             if not shared_ids:
@@ -140,7 +189,9 @@ def _real_sync_query_entities_factory(
         )
         if isinstance(outcome, str):
             return outcome
-        result = build_search_result_view(filter_search_result_by_date_scope(outcome, entity_dates))
+        filtered = filter_search_result_by_date_scope(outcome, entity_dates)
+        filtered = filter_search_result_by_discovery_scope(filtered, discovery_scope, discovery_templates, template_name)
+        result = build_search_result_view(filtered)
         seen += len(result.summary.shared_ids)
         return result
 
@@ -151,6 +202,9 @@ def _real_full_entities_factory(
     entity_api: EntityApiPort,
     loop: asyncio.AbstractEventLoop,
     entity_dates: EntityDateScope | None = None,
+    discovery_scope: set[str] | None = None,
+    discovery_templates: set[str] | None = None,
+    max_read_entities: int | None = None,
 ) -> Any:
     """Build the sync, real ``query_entities_full`` that actually calls EntityApiPort.
 
@@ -166,6 +220,7 @@ def _real_full_entities_factory(
     """
 
     seen = 0
+    read_limit = max(1, int(max_read_entities or MAX_ENTITIES_READ_PER_PASS))
 
     def query_entities_full(
         mode: str,
@@ -180,8 +235,8 @@ def _real_full_entities_factory(
         nonlocal seen
         _ = shared_ids  # ignored: by_ids reads belong to query_entities
         check_pass_memory()
-        if seen >= MAX_ENTITIES_READ_PER_PASS:
-            return f"Error: read budget of {MAX_ENTITIES_READ_PER_PASS} entities exhausted for this pass."
+        if seen >= read_limit:
+            raise _read_budget_error(read_limit)
         if mode not in _SEARCH_MODES:
             return full_mode_usage_error(mode)
         outcome = _run_search_mode(
@@ -189,7 +244,9 @@ def _real_full_entities_factory(
         )
         if isinstance(outcome, str):
             return outcome
-        entities = build_full_entities_view(filter_search_result_by_date_scope(outcome, entity_dates))
+        filtered = filter_search_result_by_date_scope(outcome, entity_dates)
+        filtered = filter_search_result_by_discovery_scope(filtered, discovery_scope, discovery_templates, template_name)
+        entities = build_full_entities_view(filtered)
         seen += len(entities)
         return entities
 

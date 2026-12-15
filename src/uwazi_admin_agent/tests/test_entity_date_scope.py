@@ -9,6 +9,7 @@ and stays empty when the operator picks no dates.
 from __future__ import annotations
 
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope
+from uwazi_admin_agent.domain.guided_task import GOAL_FILL, GuidedAnswers
 from uwazi_admin_agent.drivers.web.app import wizard
 from uwazi_admin_agent.use_cases.script_exec_namespace.reads import (
     filter_entities_by_date_scope,
@@ -71,8 +72,7 @@ def test_search_result_summary_and_examples_are_re_derived_from_the_window() -> 
     assert [entity.shared_id for entity in filtered._all_entities] == ["keep"]
 
 
-def test_the_test_set_is_drawn_from_the_same_window() -> None:
-    scope = EntityDateScope(created_from="2024-01-01", created_to="2024-12-31")
+def test_validation_sampling_does_not_filter_by_the_task_date_window() -> None:
     entities = {
         "keep": AgentEntity(
             shared_id="keep",
@@ -90,10 +90,10 @@ def test_the_test_set_is_drawn_from_the_same_window() -> None:
         ),
     }
 
-    shared_ids, labels = _selected(["keep", "drop"], entities, "states", "en", 10, scope)
+    shared_ids, labels = _selected(["keep", "drop"], entities, "states", "en", 10)
 
-    assert shared_ids == ["keep"]
-    assert list(labels) == ["keep|en"]
+    assert shared_ids == ["keep", "drop"]
+    assert list(labels) == ["keep|en", "drop|en"]
 
 
 def test_the_wizard_builds_the_scope_from_its_controls() -> None:
@@ -123,5 +123,19 @@ def test_the_generation_prompt_carries_and_replaces_the_date_scope() -> None:
 
     state["date_added"] = None
     wizard._refresh_generate_prompt(state)
+    assert "### Entity Date Scope" not in state["final_prompt"]
+    assert state["final_prompt"] == "Fill the summary of the selected judgments."
+
+
+def test_a_fill_generation_prompt_omits_the_date_scope_block() -> None:
+    state = {
+        "prompt": "Fill the summary of the selected judgments.",
+        "_prompt_base": "Fill the summary of the selected judgments.",
+        "date_added": {"from": "2024-01-01", "to": "2024-12-31"},
+        "_guided_answers": GuidedAnswers(goal=GOAL_FILL, templates=("Case",), target_property="summary"),
+    }
+
+    wizard._refresh_generate_prompt(state)
+
     assert "### Entity Date Scope" not in state["final_prompt"]
     assert state["final_prompt"] == "Fill the summary of the selected judgments."

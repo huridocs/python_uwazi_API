@@ -30,6 +30,8 @@ class InstancePaths:
     runs_path: Path
     tasks_path: Path
     suggestions_db: Path
+    feedback_db: Path
+    reviews_path: Path
 
 
 def require_instance_url(url: str | None) -> str:
@@ -64,4 +66,6 @@ def instance_paths(url: str, instances_root: Path) -> InstancePaths:
         runs_path=root / "runs",
         tasks_path=root / "tasks",
         suggestions_db=root / "suggestions.db",
+        feedback_db=root / "feedback.db",
+        reviews_path=root / "reviews",
     )

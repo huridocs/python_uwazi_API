@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from uwazi_admin_agent.adapters.sqlite_feedback_store import SqliteFeedbackStore
 from uwazi_admin_agent.adapters.sqlite_suggestion_store import SqliteSuggestionStore
 from uwazi_admin_agent.configuration import (
     INSTANCE_IDS_DIR,
@@ -21,6 +22,11 @@ def _paths(url: str) -> InstancePaths:
 def build_suggestion_store(url: str) -> SqliteSuggestionStore:
     """Return the shared SQLite suggestion store (schema ensured on build)."""
     return SqliteSuggestionStore(_paths(url).suggestions_db)
+
+
+def build_feedback_store(url: str) -> SqliteFeedbackStore:
+    """Return the shared per-instance feedback/thread store (schema ensured on build)."""
+    return SqliteFeedbackStore(_paths(url).feedback_db)
 
 
 def read_run_script(url: str, run_id: str) -> str:

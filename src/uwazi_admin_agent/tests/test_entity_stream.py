@@ -277,6 +277,33 @@ def test_reader_delegates_to_the_namespace_helpers() -> None:
     loop.close()
 
 
+def test_processing_scope_dispatches_only_its_ids_without_searching() -> None:
+    scope = EntityDateScope(created_from="2030-01-01", created_to="2030-12-31")
+    helper, api, recorder, loop = _build(
+        _entities(6),
+        processing_scope={"id4", "id0"},
+        entity_scope={"id1"},
+        exclude_scope={"id4"},
+        entity_dates=scope,
+    )
+    seen: list[str] = []
+
+    def handler(entity, read):
+        seen.append(entity["shared_id"])
+        return {"metadata": {"year": 2024}}
+
+    summary = _call(helper, handler)
+
+    assert seen == ["id0", "id4"]
+    assert api.pages == []
+    assert summary["read"] == 2
+    assert summary["processed"] == 2
+    assert summary["truncated"] is False
+    updates = [row["shared_id"] for call in recorder.calls if call[0] == "update" for row in call[1]]
+    assert updates == ["id0", "id4"]
+    loop.close()
+
+
 def test_target_shared_id_reads_one_entity_without_searching() -> None:
     helper, api, _recorder, loop = _build(_entities(4), target_shared_id="id2")
     seen: list[str] = []

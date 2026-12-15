@@ -1,27 +1,29 @@
 """Score a run's script against its frozen validation set (no persistence here).
 
-The evaluation is a SEPARATE planning pass over the holdout entities only:
+The evaluation runs the SAME script once PER held-out entity, in strict
+isolation:
 
-- reads are real and target-template reads put the held-out entities FIRST
-  without hiding the rest, so the script discovers exactly what production does;
+- the current test entity is the only processing target (``for_each_entity``
+  dispatches exactly that id, bypassing the script's own scope/date filters);
+- every other test entity is excluded from ALL reads (the holdout stays a
+  holdout even from its peers), while non-test entities remain readable as
+  reference data;
+- the measured property's stored value is hidden from the reads, so a proposal
+  cannot restate the value the score compares it against;
+- there is no task Date-created filtering: a test entity outside the manifest's
+  date window still scores;
 - writes are recorded and discarded — nothing is applied, nothing is persisted
   as reviewable work;
-- the labels are the values frozen with the set, never the live ones (a Run, a
-  revert or an external edit would otherwise turn the score into a comparison
-  against the model's own output);
-- the metric is micro-F1 for a set-valued property, normalized accuracy
-  otherwise.
+- the labels are the values frozen with the set, never the live ones;
+- one shared :class:`LlmLedger` covers the whole scoring pass under the run's
+  approved budget, so a budget halt leaves the remaining entities with
+  missing-prediction rows carrying the stop note.
 
 A generated script that produces its values with ``llm_complete``/``llm_map`` is
 the normal shape of a classification task, so the evaluation binds those helpers
-exactly as the planning pass does — under the run's approved budget and a fresh
-ledger per evaluation. Refusing them made every LLM-driven row record ``skipped``
-and scored a working script at 0.
-
-The measured property's STORED value is hidden from the discovery reads (see
-``hidden_measured_property``): the proposal must not be able to restate the very
-value the score compares it against, which is what turned one validation sample
-into evidence for a value the document never mentioned.
+exactly as the planning pass does — under the run's approved budget and the
+shared ledger. Refusing them made every LLM-driven row record ``skipped`` and
+scored a working script at 0.
 """
 
 from __future__ import annotations
@@ -37,11 +39,14 @@ from uwazi_admin_agent.configuration import (
     LLM_PRICE_INPUT_PER_MTOK,
     LLM_PRICE_OUTPUT_PER_MTOK,
 )
-from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.extraction_eval import is_blank
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmPrice
-from uwazi_admin_agent.domain.suggestion import MOVE_OP, SKIPPED_OP, Suggestion, skip_reason_label
-from uwazi_admin_agent.domain.suggestion_scoring import records_to_suggestions
+from uwazi_admin_agent.domain.suggestion import SKIPPED_OP, Suggestion, skip_reason_label
+from uwazi_admin_agent.domain.suggestion_scoring import (
+    record_scope_ids,
+    records_in_scope,
+    records_to_suggestions,
+)
 from uwazi_admin_agent.domain.validation import (
     ValidationScore,
     ValidationSet,
@@ -82,7 +87,7 @@ class ValidationEvaluationUseCase:
         llm_cache: TextCachePort | None = None,
         llm_budget: LlmBudget | None = None,
         template_labels: TemplateLabelPort | None = None,
-        entity_dates: EntityDateScope | None = None,
+        max_read_entities: int | None = None,
     ) -> None:
         self._entity_api = entity_api
         self._entity_repository = entity_repository
@@ -97,8 +102,8 @@ class ValidationEvaluationUseCase:
         # made every such call a refusal, so the row recorded `skipped` and the
         # performance score was 0 for a working script. Bound under the SAME
         # ledger contract the planning pass uses (the run's approved budget in,
-        # a fresh ledger per evaluation), so the measured pass is the pass the
-        # operator will run.
+        # one shared ledger across the per-entity passes), so the measured pass
+        # is the pass the operator will run.
         self._llm_runtime = llm_runtime
         self._llm_cache = llm_cache
         self._llm_budget = llm_budget
@@ -106,9 +111,9 @@ class ValidationEvaluationUseCase:
         # hydration keeps the Mongo id, which is how a validation row read
         # ``5bfbb1a0…`` in the Template column after a sync.
         self._template_labels = template_labels
-        # The task's Date created scope: the scoring pass is the
-        # same script over the same population, so it must see the same filter.
-        self._entity_dates = entity_dates
+        # Optional read-budget override for callers that need a tighter ceiling
+        # than the production pass default (tests, or a constrained instance).
+        self._max_read_entities = max_read_entities
         #: The reviewable rows the last evaluation produced (None until one runs).
         self.last_rows: list[Suggestion] | None = None
 
@@ -122,29 +127,41 @@ class ValidationEvaluationUseCase:
         if self._entity_api is None:
             raise RuntimeError("validation evaluation needs the entity API to run the script")
         started = time.monotonic()
-        records, stop_note = await asyncio.to_thread(self._run_script, script, validation)
-        held = set(validation.shared_ids)
-        held_records = [record for record in records if _addresses(record, held)]
-        # A `skipped` record IS the script failing to propose a value for a
-        # held-out entity, i.e. a missing prediction. It is not a review-table
-        # "excluded" outcome here: the row must read as the MEASURED property
-        # with the frozen label beside an empty suggestion, and the skip reason
-        # becomes the row's evidence text. So the record is not rendered as a
-        # row; its detail feeds the placeholder emitted below.
-        measured = [record for record in held_records if str(record.get("op") or "") != SKIPPED_OP]
-        rows = [
-            row
-            for row in records_to_suggestions(
-                validation.run_id,
-                measured,
-                property_types={validation.property_name: validation.property_type},
+        ledger = LlmLedger(self._llm_budget or _deny_all_budget())
+        all_records: list[dict[str, Any]] = []
+        rows: list[Suggestion] = []
+        evidence: dict[str, str] = {}
+        fallback_by_entity: dict[str, str] = {}
+        held_ids = list(validation.shared_ids)
+        for index, current_id in enumerate(held_ids):
+            pass_records, note = await asyncio.to_thread(self._run_script, script, validation, current_id, ledger)
+            current_records = records_in_scope(pass_records, {current_id})
+            all_records.extend(current_records)
+            evidence.update(_skip_evidence(current_records))
+            # A `skipped` record IS the script failing to propose a value for a
+            # held-out entity, i.e. a missing prediction. It is not a review-table
+            # "excluded" outcome here: the row must read as the MEASURED property
+            # with the frozen label beside an empty suggestion, and the skip reason
+            # becomes the row's evidence text. So the record is not rendered as a
+            # row; its detail feeds the placeholder emitted below.
+            measured = [record for record in current_records if str(record.get("op") or "") != SKIPPED_OP]
+            rows.extend(
+                row
+                for row in records_to_suggestions(
+                    validation.run_id,
+                    measured,
+                    property_types={validation.property_name: validation.property_type},
+                )
+                # The set scores ONE property: a held-out entity's other writes are
+                # not evidence for it, and showing them under "validate" would
+                # suggest the score judged them.
+                if row.property_name == validation.property_name
             )
-            # The set scores ONE property: a held-out entity's other writes are
-            # not evidence for it, and showing them under "validate" would
-            # suggest the score judged them.
-            if row.property_name == validation.property_name
-        ]
-        rows.extend(_missing_rows(rows, validation, _skip_evidence(held_records), stop_note))
+            if note is not None:
+                for shared_id in held_ids[index:]:
+                    fallback_by_entity[shared_id] = note
+                break
+        rows.extend(_missing_rows(rows, validation, evidence, fallback_by_entity))
         # Hydration fills the display identity (title, template) from Uwazi, the
         # same way the planning pass does — without it a validation row reads as
         # a bare sharedId. It also writes the LIVE current value, which the
@@ -160,7 +177,7 @@ class ValidationEvaluationUseCase:
                 self._template_labels,
             )
         self.last_rows = [_with_frozen_label(row, validation) for row in rows]
-        predictions = predictions_from_records(held_records, validation.property_name)
+        predictions = predictions_from_records(all_records, validation.property_name)
         score = score_validation(
             validation,
             predictions,
@@ -178,44 +195,35 @@ class ValidationEvaluationUseCase:
         )
         return score
 
-    def _run_script(self, script: str, validation: ValidationSet) -> tuple[list[dict[str, Any]], str | None]:
-        """Execute the script against the instance exactly as the planning pass does.
+    def _run_script(
+        self,
+        script: str,
+        validation: ValidationSet,
+        current_id: str,
+        ledger: LlmLedger,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Execute the script for ONE held-out entity, isolated from its peers.
 
-        The scored entities must be what the pass COVERS first, but nothing the
-        production pass reads may be hidden from it: a target-template read keeps
-        the whole result with the frozen sample prepended (see
-        ``validation_evaluation_reads``), so the script's own slice starts at the
-        held-out entities and a catalog living in the same template stays
-        readable. ``by_ids`` and non-target templates are never narrowed, and
-        only a filter on the measured property is dropped. The sample is
-        therefore first in the script's own selection and the budget is spent on
-        it first — without the narrowing that starved a relationship catalog.
+        The current entity is the only processing target: ``processing_scope``
+        makes ``for_each_entity`` dispatch exactly that id (bypassing the
+        script's own scope/date filters), every OTHER test entity is excluded
+        from all reads (``exclude_scope``), non-test entities stay readable as
+        reference data, and the measured property's stored value is stripped
+        from the reads (``hidden_measured_property``). There is no task
+        Date-created filtering: a test entity outside the manifest's date window
+        still scores.
 
-        The LLM helpers are bound exactly as in the planning pass (a fresh
-        ledger over the run's approved budget) whenever the runtime is wired: a
-        script whose values come from ``llm_complete``/``llm_map`` is the normal
-        shape of a classification task, and refusing those calls here recorded
-        every row as ``skipped`` and scored 0 for a working script. A caller
-        that wires no approved budget gets a DENY-ALL ceiling, so an
-        LLM-driven script stops on its first call instead of spending
-        unbudgeted money; either way the halt is REPORTED as the note the
-        unreached placeholder rows carry, and the rows recorded before it still
-        count.
+        The LLM helpers are bound exactly as in the planning pass, under the
+        evaluation's SHARED ledger over the run's approved budget. A caller that
+        wires no approved budget gets a DENY-ALL ceiling.
 
-        The measured property's STORED value is hidden from the discovery reads
-        (see ``hidden_measured_property``): the proposal must not be able to
-        restate the very value the score compares it against, which is what
-        turned one validation sample into evidence for a value the document
-        never mentioned.
-
-        Returns ``(records, note)``: ``note`` explains a halted pass to every
-        held-out entity the script never reached, so a crashed or budget-stopped
-        run cannot leave rows with no evidence at all.
+        Returns ``(records, note)``: ``note`` explains a halted pass (script
+        error or exhausted budget), so the current and every unprocessed entity
+        carry it on their missing-prediction placeholder rows.
         """
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         records: list[dict[str, Any]] = []
-        ledger = LlmLedger(self._llm_budget or _deny_all_budget())
         try:
             namespace = build_dry_run_namespace(
                 entity_api=self._entity_api,
@@ -233,15 +241,18 @@ class ValidationEvaluationUseCase:
                 llm_cache=self._llm_cache,
                 apply_mode=self._llm_runtime is not None,
                 hidden_property=hidden_measured_property(validation.property_name, validation.input_properties),
-                entity_dates=self._entity_dates,
-                evaluation_scope=set(validation.shared_ids),
+                entity_dates=None,
+                exclude_scope=set(validation.shared_ids) - {current_id},
+                evaluation_scope={current_id},
                 evaluation_templates=set(validation.template_names),
+                processing_scope={current_id},
+                max_read_entities=self._max_read_entities,
             )
             _result, error = run_script_sync(script, namespace)
         finally:
             loop.close()
         if error is not None:
-            logger.warning("validation pass script error: {}", error)
+            logger.warning("validation pass script error for {}: {}", current_id, error)
             note = f"The validation pass stopped with an error: {error}"
         elif ledger.exceeded:
             logger.warning("validation pass stopped at the script's LLM budget; the rows recorded before it count")
@@ -270,22 +281,6 @@ def _deny_all_budget() -> LlmBudget:
     )
 
 
-def _addresses(record: dict[str, Any], held: set[str]) -> bool:
-    """Whether one recorded write addresses a held-out entity (pure).
-
-    A merge/move record names its sources, not its target: a holdout entity
-    absorbed as a merge SOURCE is scored too, because the script's behaviour on
-    that entity is what the set measures.
-    """
-    op = str(record.get("op") or "")
-    if op == MOVE_OP:
-        named = [str(record.get("to_shared_id") or "")]
-        named.extend(str(source) for source in record.get("from_shared_ids") or [])
-    else:
-        named = [str(record.get("shared_id") or "")]
-    return any(one in held for one in named if one)
-
-
 def _skip_evidence(records: list[dict[str, Any]]) -> dict[str, str]:
     """The recorded skip detail per held-out entity (pure), as the row's evidence.
 
@@ -297,7 +292,7 @@ def _skip_evidence(records: list[dict[str, Any]]) -> dict[str, str]:
     for record in records:
         if str(record.get("op") or "") != SKIPPED_OP:
             continue
-        shared_id = str(record.get("shared_id") or "")
+        shared_id = next(iter(record_scope_ids(record)), "")
         detail = record.get("detail")
         text = "" if detail is None else str(detail).strip()
         # A `record_skipped(sid, "no_match")` carries no detail of its own; the
@@ -313,7 +308,7 @@ def _missing_rows(
     rows: list[Suggestion],
     validation: ValidationSet,
     evidence: dict[str, str] | None = None,
-    fallback_evidence: str | None = None,
+    fallback_by_entity: dict[str, str] | None = None,
 ) -> list[Suggestion]:
     """One row per frozen label the script produced NO measured value for (pure).
 
@@ -327,11 +322,13 @@ def _missing_rows(
     another property for a held-out entity still proposed nothing for the one
     being scored, and that missing prediction needs its own row.
 
-    ``fallback_evidence`` is the pass-level reason (the script crashed or stopped
-    at its LLM budget): a row whose entity has no recorded skip of its own still
-    says why nothing was proposed instead of showing a blank evidence cell.
+    ``fallback_by_entity`` is the per-entity pass-level reason (the script
+    crashed or stopped at its LLM budget on that entity): a row whose entity has
+    no recorded skip of its own still says why nothing was proposed instead of
+    showing a blank evidence cell.
     """
     evidence = evidence or {}
+    fallback_by_entity = fallback_by_entity or {}
     per_language = validation.is_per_language()
     measured = {
         (row.shared_id, row.language if per_language else None)
@@ -352,7 +349,7 @@ def _missing_rows(
             property_name=validation.property_name,
             language=language if per_language else None,
             proposed_value=None,
-            context=evidence.get(shared_id) or fallback_evidence,
+            context=evidence.get(shared_id) or fallback_by_entity.get(shared_id),
         )
         placeholder.append(_with_frozen_label(row, validation))
     return placeholder

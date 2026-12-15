@@ -242,6 +242,41 @@ MAX_DRY_RUN_RECORDS: int = 200_000
 # the browser. Override per host with ``ADMIN_PASS_MAX_RSS_MB`` (0 disables).
 PASS_MAX_RSS_MB: int = int(os.environ.get("ADMIN_PASS_MAX_RSS_MB", "2048"))
 
+# A task-creation worker runs in its OWN short-lived process, so the absolute
+# ceiling above is measured from that worker's fresh ~180 MB baseline. The
+# growth bound is what actually stops a greedy pass: once the worker has grown
+# this much over its start RSS it aborts cleanly (rows recorded so far are
+# kept). ``0`` disables the growth bound and leaves the absolute ceiling only.
+PASS_MAX_GROWTH_MB: int = int(os.environ.get("ADMIN_PASS_MAX_GROWTH_MB", "1536"))
+
+# --- task-creation workers (separate processes) -------------------------------
+#
+# Generation + the planning pass allocate the largest object graphs in the
+# product. Running them in the web process left freed pages in that process's
+# allocator arenas forever (RSS only returned on restart), and a runaway pass
+# could take every operator's session with it. Each creation now runs in a
+# short-lived worker process: its exit returns every page to the OS by
+# construction. These settings govern the parent side.
+
+# How many creation workers may run at once per web process. One is the safe
+# default: each pass may allocate a GB or more, and concurrent passes would
+# multiply the host's memory footprint (and the load on Uwazi). Different tasks
+# queue FIFO and show "Waiting to start" on their row.
+TASK_MAX_CONCURRENT: int = max(1, int(os.environ.get("ADMIN_MAX_CONCURRENT_TASKS", "1")))
+
+# Wall-clock ceiling for ONE worker process (generation + validation sampling +
+# the planning pass). The generated script's own deadline is
+# ``SCRIPT_TIMEOUT_SECONDS``; this is the outer backstop that also covers a
+# stuck model call. A worker that overruns is terminated and reported as failed.
+TASK_TIMEOUT_SECONDS: float = float(os.environ.get("ADMIN_TASK_TIMEOUT_SECONDS", "3600"))
+
+# Hard parent-side RSS ceiling for one worker process, as a last resort for a
+# pass that grows outside Python's view (native buffers) or ignores its own
+# guard. The worker is normally stopped first by ``PASS_MAX_GROWTH_MB``, which
+# keeps the rows it recorded. The parent's hard kill cannot guarantee that, so
+# it is deliberately much higher. ``0`` disables the parent monitor.
+TASK_HARD_MAX_RSS_MB: int = int(os.environ.get("ADMIN_TASK_HARD_MAX_RSS_MB", "4096"))
+
 # Ids above which a bulk read helper returns the lazy view instead of a dict.
 # 200 is where a plain dict stops being cheap (a segmentation is ~75 KB); above
 # it the view fetches in BATCHED_READ_CHUNK_SIZE pages and keeps a

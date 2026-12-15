@@ -24,7 +24,7 @@ import threading
 
 from loguru import logger
 
-from uwazi_admin_agent.configuration import PASS_MAX_RSS_MB
+from uwazi_admin_agent.configuration import PASS_MAX_GROWTH_MB, PASS_MAX_RSS_MB
 
 try:  # Windows has no ``resource`` module; the guard then relies on procfs only.
     import resource as _resource
@@ -34,15 +34,63 @@ except ImportError:  # pragma: no cover - Windows
 _PROC_STATUS = "/proc/self/status"
 _RSS_HEADER = "VmRSS:"
 
+#: The message the watchdog's injected exception carries. ``PyThreadState_SetAsyncExc``
+#: raises a CLASS (instances cannot be injected), so the default text must already
+#: be operator-facing: an empty ``str(exc)`` made a memory abort surface as
+#: "Generation failed: " with no explanation.
+_DEFAULT_CEILING_MESSAGE = (
+    "the pass reached its memory ceiling and was stopped; the rows recorded so far were kept. "
+    "Re-run with a smaller scope, or let the script read one batch at a time."
+)
+
 
 class PassMemoryExceeded(RuntimeError):
     """The pass reached its RSS ceiling; the caller keeps the rows and aborts."""
 
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message or _DEFAULT_CEILING_MESSAGE)
 
-def _proc_rss_mb() -> float | None:
-    """Instantaneous RSS in MiB from procfs, or None when it cannot be read (pure I/O)."""
+
+# A task worker configures this ONCE, at start, with the RSS it began from. The
+# effective ceiling is then ``min(absolute, baseline + growth)``. In the CLI and
+# in unit tests the baseline stays unset, so the absolute ceiling is used exactly
+# as before.
+_BASELINE_MB: float | None = None
+_GROWTH_MB: int | None = None
+
+
+def configure_pass_memory_budget(*, growth_mb: int | None = None, baseline_mb: float | None = None) -> None:
+    """Anchor the guard to this process's starting RSS (call once, before a pass).
+
+    ``growth_mb`` defaults to :data:`~uwazi_admin_agent.configuration.PASS_MAX_GROWTH_MB`;
+    ``0`` disables the growth bound. ``baseline_mb`` defaults to the live RSS.
+    """
+    global _BASELINE_MB, _GROWTH_MB
+    _BASELINE_MB = current_rss_mb() if baseline_mb is None else baseline_mb
+    _GROWTH_MB = PASS_MAX_GROWTH_MB if growth_mb is None else growth_mb
+
+
+def reset_pass_memory_budget() -> None:
+    """Drop the baseline (the absolute ceiling applies again; used by tests)."""
+    global _BASELINE_MB, _GROWTH_MB
+    _BASELINE_MB = None
+    _GROWTH_MB = None
+
+
+def pass_memory_limit_mb() -> int:
+    """The effective ceiling in MiB for THIS process (pure once configured)."""
+    if _BASELINE_MB is None or _GROWTH_MB is None or _GROWTH_MB <= 0:
+        return PASS_MAX_RSS_MB
+    growth_limit = int(_BASELINE_MB + _GROWTH_MB)
+    if PASS_MAX_RSS_MB <= 0:
+        return growth_limit
+    return min(PASS_MAX_RSS_MB, growth_limit)
+
+
+def _status_rss_mb(path: str) -> float | None:
+    """Instantaneous RSS in MiB from one procfs status file (pure I/O)."""
     try:
-        with open(_PROC_STATUS, encoding="ascii", errors="replace") as status:
+        with open(path, encoding="ascii", errors="replace") as status:
             for line in status:
                 if line.startswith(_RSS_HEADER):
                     # "VmRSS:\t  123456 kB"
@@ -50,6 +98,22 @@ def _proc_rss_mb() -> float | None:
     except (OSError, ValueError, IndexError):
         return None
     return None
+
+
+def _proc_rss_mb() -> float | None:
+    """This process's instantaneous RSS in MiB, or None when procfs is unavailable."""
+    return _status_rss_mb(_PROC_STATUS)
+
+
+def process_rss_mb(pid: int) -> float | None:
+    """Another process's RSS in MiB (Linux procfs), or None when unreadable.
+
+    The web parent uses this only as a last-resort monitor of a task worker that
+    ignores its own guard. Non-Linux hosts return None.
+    """
+    if pid <= 0:
+        return None
+    return _status_rss_mb(f"/proc/{pid}/status")
 
 
 def _peak_rss_mb() -> float:
@@ -77,7 +141,7 @@ def memory_limit_reached(limit_mb: int | None = None, rss_mb: float | None = Non
     ``limit_mb <= 0`` disables the guard. Split from :func:`check_pass_memory`
     so the decision is testable without touching the real process.
     """
-    limit = PASS_MAX_RSS_MB if limit_mb is None else limit_mb
+    limit = pass_memory_limit_mb() if limit_mb is None else limit_mb
     if limit <= 0:
         return False
     rss = current_rss_mb() if rss_mb is None else rss_mb
@@ -90,7 +154,7 @@ def check_pass_memory(limit_mb: int | None = None) -> None:
     Cheap enough to call between batches (one small procfs read); the message is
     operator-facing and lands in the pass row's ``error`` column.
     """
-    limit = PASS_MAX_RSS_MB if limit_mb is None else limit_mb
+    limit = pass_memory_limit_mb() if limit_mb is None else limit_mb
     rss = current_rss_mb()
     if memory_limit_reached(limit, rss):
         raise PassMemoryExceeded(
@@ -136,7 +200,7 @@ class PassMemoryWatchdog:
     """
 
     def __init__(self, limit_mb: int | None = None, interval: float = 1.0) -> None:
-        self._limit_mb: int = PASS_MAX_RSS_MB if limit_mb is None else limit_mb
+        self._limit_mb: int = pass_memory_limit_mb() if limit_mb is None else limit_mb
         self._interval: float = max(0.1, interval)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -180,7 +244,11 @@ __all__ = [
     "PassMemoryExceeded",
     "PassMemoryWatchdog",
     "check_pass_memory",
+    "configure_pass_memory_budget",
     "current_rss_mb",
     "memory_limit_reached",
+    "pass_memory_limit_mb",
+    "process_rss_mb",
+    "reset_pass_memory_budget",
     "rss_report",
 ]

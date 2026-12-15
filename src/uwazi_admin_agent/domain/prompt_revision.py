@@ -58,6 +58,7 @@ class SuggestionCorrection(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    suggestion_id: int | None = None
     shared_id: str
     entity_title: str = ""
     template_name: str | None = None
@@ -68,6 +69,8 @@ class SuggestionCorrection(BaseModel):
     proposed_value: str = ""
     evidence: str = ""
     reason: str = ""
+    op: str | None = None
+    detail_key: str | None = None
 
 
 # The heading the plan-pass crash report is attached under, in the repair

@@ -1,9 +1,10 @@
-"""Import tasks from the CSV the runs table exports (pure).
+"""Import task definitions from the CSV the runs table exports (pure).
 
-The export is a snapshot of the prompts (see :mod:`task_export`); importing it
-on another instance, or after the runs were deleted, recreates the TASKS from
-those prompts. Counters and status are intentionally ignored: they describe a
-past execution, not the task. The operator's prompts are the portable part.
+The CSV carries the portable task definition: prompts, entity scope, test-set
+recipe, entity-date window, AI allowance, and feedback. Lifecycle columns are
+not part of the format, and the custom script-LLM provider is intentionally
+absent. There is no legacy-format fallback: a file missing one of the required
+columns is refused with a clear error.
 
 Pure: no I/O, no NiceGUI. The web driver reads the uploaded bytes, calls
 :func:`parse_tasks_csv`, then persists each task as ``NOT_PLANNED`` through
@@ -15,25 +16,38 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
+from .entity_dates import EntityDateScope
+from .llm_budget import LlmBudget
 from .manifest import MigrationManifest, RunStatus
+from .prompt_feedback import FeedbackEntry
 from .run_name import free_copy_name, validate_run_name
+from .script_llm import ScriptLlmConfig
+from .task_export import EXPORT_COLUMNS
+from .task_scope import TaskScopeConfig
+from .validation import ValidationConfig
 
-# The two columns an import cannot work without. Everything else in the export
-# (status, counters, dates, error) is ignored on purpose.
-REQUIRED_COLUMNS: tuple[str, ...] = ("run_id", "prompt")
+REQUIRED_COLUMNS: tuple[str, ...] = EXPORT_COLUMNS
 
 
 @dataclass(frozen=True)
 class ImportedTask:
-    """One task recovered from a CSV row (its exported id + its prompts)."""
+    """One task definition recovered from a CSV row."""
 
     run_id: str
     prompt: str
     validated_prompt: str | None = None
+    feedback: tuple[FeedbackEntry, ...] = ()
+    task_scope: TaskScopeConfig | None = None
+    validation_config: ValidationConfig | None = None
+    entity_dates: EntityDateScope | None = None
+    llm_budget: LlmBudget | None = None
+    script_llm: ScriptLlmConfig | None = None
 
 
 def imported_manifest(
@@ -49,7 +63,9 @@ def imported_manifest(
     ``script`` is empty and the status is ``NOT_PLANNED``: importing must not
     spend AI. Planning later replaces this manifest through the normal
     generation path. ``created_by`` is the IMPORTING operator, not whoever
-    authored the CSV row.
+    authored the CSV row. ``script_llm`` is normally ``None`` for CSV imports
+    (custom provider information is never exported) but is carried for in-app
+    task copies.
     """
     name = validate_run_name(name)
     return MigrationManifest(
@@ -61,6 +77,11 @@ def imported_manifest(
         script="",
         status=RunStatus.NOT_PLANNED,
         snapshot_dir=snapshot_dir,
+        task_scope=task.task_scope.model_dump(mode="json") if task.task_scope is not None else None,
+        validation_config=(task.validation_config.model_dump(mode="json") if task.validation_config is not None else None),
+        entity_dates=task.entity_dates,
+        llm_budget=task.llm_budget,
+        script_llm=task.script_llm,
     )
 
 
@@ -78,14 +99,22 @@ class TaskImport:
         return not self.error
 
 
+def _model_cell(raw: str, model_type: Any, column: str) -> Any:
+    """Parse one JSON object cell into a domain model (pure)."""
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{column} must be a JSON object")
+    return model_type.model_validate(parsed)
+
+
 def parse_tasks_csv(text: str) -> TaskImport:
     """Parse exported task CSV text into importable tasks (pure).
 
-    The header must carry ``run_id`` and ``prompt`` (the export's first two
-    columns). A row without a prompt, with an unsafe run id, or repeating an id
-    already seen is SKIPPED with a human-readable reason instead of aborting the
-    whole file: an operator fixing a spreadsheet should not lose the good rows.
-    A byte-order mark (Excel) is tolerated.
+    Every export column is required (no legacy fallback). A row without a
+    prompt, with an unsafe run id, repeating an id already seen, or carrying
+    invalid JSON/domain values is SKIPPED with a human-readable reason instead
+    of aborting the whole file: an operator fixing a spreadsheet should not
+    lose the good rows. A byte-order mark (Excel) is tolerated.
     """
     content = (text or "").lstrip("\ufeff")
     if not content.strip():
@@ -115,10 +144,42 @@ def parse_tasks_csv(text: str) -> TaskImport:
         if run_id in seen:
             skipped.append(f"line {line}: duplicate run id {run_id!r}")
             continue
+        raw_scope = _cell(values.get("task_scope"))
+        raw_validation = _cell(values.get("validation_config"))
+        raw_dates = _cell(values.get("entity_dates"))
+        raw_budget = _cell(values.get("llm_budget"))
+        try:
+            task_scope = _model_cell(raw_scope, TaskScopeConfig, "task_scope") if raw_scope else None
+            validation_config = (
+                _model_cell(raw_validation, ValidationConfig, "validation_config") if raw_validation else None
+            )
+            entity_dates = _model_cell(raw_dates, EntityDateScope, "entity_dates") if raw_dates else None
+            llm_budget = _model_cell(raw_budget, LlmBudget, "llm_budget") if raw_budget else None
+            raw_feedback = _cell(values.get("feedback"))
+            feedback: tuple[FeedbackEntry, ...] = ()
+            if raw_feedback:
+                parsed_feedback = json.loads(raw_feedback)
+                if not isinstance(parsed_feedback, list):
+                    raise ValueError("feedback must be a JSON list")
+                feedback = tuple(FeedbackEntry.model_validate(item) for item in parsed_feedback)
+        except Exception as exc:  # noqa: BLE001 — one bad row must not abort the import
+            skipped.append(f"line {line}: invalid task definition: {exc}")
+            continue
         seen.add(run_id)
         validated = _cell(values.get("validated_prompt")) or None
         # An identical copy is noise: generation falls back to the prompt anyway.
-        tasks.append(ImportedTask(run_id=run_id, prompt=prompt, validated_prompt=None if validated == prompt else validated))
+        tasks.append(
+            ImportedTask(
+                run_id=run_id,
+                prompt=prompt,
+                validated_prompt=None if validated == prompt else validated,
+                feedback=feedback,
+                task_scope=task_scope,
+                validation_config=validation_config,
+                entity_dates=entity_dates,
+                llm_budget=llm_budget,
+            )
+        )
 
     if not tasks:
         reason = "; ".join(skipped) if skipped else "the file has no rows"

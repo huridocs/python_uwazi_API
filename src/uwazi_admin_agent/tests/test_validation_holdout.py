@@ -495,7 +495,12 @@ def test_a_stopped_pass_explains_every_unreached_sample_entity() -> None:
         created_at=datetime(2026, 1, 1),
     )
 
-    rows = _missing_rows([], validation, {}, "The validation pass stopped with an error: TypeError: boom")
+    rows = _missing_rows(
+        [],
+        validation,
+        {},
+        {"a": "The validation pass stopped with an error: TypeError: boom"},
+    )
 
     assert rows[0].context == "The validation pass stopped with an error: TypeError: boom"
 

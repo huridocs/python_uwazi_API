@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.guided_task import (
     GOAL_CREATE,
     WizardProperty,
@@ -23,7 +22,9 @@ from uwazi_admin_agent.domain.guided_task import (
 from uwazi_admin_agent.domain.validation import VALIDATION_CUSTOM, ValidationConfig
 from uwazi_admin_agent.domain.validation_selector import (
     SELECTOR_SYSTEM_PROMPT,
+    TASK_SCOPE_SYSTEM_PROMPT,
     build_selector_request,
+    build_task_scope_selector_request,
     selector_entity_dicts,
     selector_shared_ids,
 )
@@ -117,48 +118,32 @@ def test_the_selector_request_names_the_constraints_it_must_respect() -> None:
 
     assert "only the Kigali judgments" in request
     assert "Judgment" in request and "document_ref" in request and "12" in request
+    # The test-set selection is independent from the task's change population.
+    assert "TASK POPULATION" not in request
+    assert "MUST match" not in request
     # The cap is applied by the ENGINE, not by the snippet's `limit`.
     assert "keeps at most 12 eligible entities" in request
     # The system prompt embeds the instance schema at run time.
     assert "{instance_schema}" in SELECTOR_SYSTEM_PROMPT
 
 
-def test_the_selector_request_carries_the_task_population_and_date_window() -> None:
-    """A sample drawn outside the task population scores nothing: the wizard's answer must travel."""
-    request = build_selector_request(
-        "the newest 100 judgments",
+def test_the_task_scope_selector_request_names_the_condition_and_has_no_cap() -> None:
+    request = build_task_scope_selector_request(
+        "court is Kigali",
         template_names=["Judgment"],
+        language="en",
         property_name="states",
         property_type="select",
-        sample_size=100,
-        language="en",
-        entity_scope="filter",
-        scope_filter="court is Kigali",
-        entity_dates=EntityDateScope(created_from="2026-01-01", created_to="2026-12-31"),
     )
 
-    assert "states (select)" in request
-    assert "TASK POPULATION" in request
     assert "court is Kigali" in request
-    assert "Every test entity MUST match that condition." in request
-    assert "2026-01-01" in request and "2026-12-31" in request
-    assert "creationDate" in request
-
-
-def test_the_selector_request_explains_the_empty_scope_contradiction() -> None:
-    """A task scoped to "the property is empty" must still sample entities that CARRY a value."""
-    request = build_selector_request(
-        "any judgments",
-        template_names=["Judgment"],
-        property_name="states",
-        sample_size=10,
-        language="en",
-        entity_scope="empty",
-    )
-
-    assert "entities where states is empty" in request
-    assert "empty-value scope does NOT apply to the test set" in request
-    assert "All entities of the target template(s)." not in request
+    assert "Judgment" in request
+    assert "states (select)" in request
+    assert "does not cap results" in request
+    assert "keeps at most" not in request
+    assert "Measured property" not in request
+    assert "TASK POPULATION" not in request
+    assert "{instance_schema}" in TASK_SCOPE_SYSTEM_PROMPT
 
 
 def test_the_selector_prompt_never_asks_for_the_requested_size_as_a_limit() -> None:

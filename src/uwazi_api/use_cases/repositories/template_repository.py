@@ -8,6 +8,26 @@ from uwazi_api.domain.sanitize_property_label import PropertyLabelSanitizer
 from uwazi_api.domain.template import Template
 
 
+def find_template_by_name(templates: list[Template], template_name: str) -> Optional[Template]:
+    """One template by name: exact match first, then a trimmed case-insensitive one.
+
+    Generated scripts and LLM-authored selectors sometimes title-case a template
+    ("Document" for the instance's "DOCUMENT"); resolving that as the same
+    template keeps read queries working instead of failing the whole creation.
+    """
+    cleaned = str(template_name or "").strip()
+    if not cleaned:
+        return None
+    for template in templates:
+        if template.name == cleaned:
+            return template
+    folded = cleaned.casefold()
+    for template in templates:
+        if str(template.name or "").strip().casefold() == folded:
+            return template
+    return None
+
+
 def existing_template_scope(template_repo: Optional["TemplateRepository"]) -> Optional[str]:
     """A JSON ``types`` parameter naming every template that currently exists.
 
@@ -65,11 +85,7 @@ class TemplateRepository:
         return json.loads(response.content)
 
     def get_by_name(self, template_name: str) -> Optional[Template]:
-        templates = self.get()
-        for t in templates:
-            if t.name == template_name:
-                return t
-        return None
+        return find_template_by_name(self.get(), template_name)
 
     def get_by_id(self, template_id: str) -> Optional[Template]:
         templates = self.get()

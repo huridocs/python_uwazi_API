@@ -40,6 +40,7 @@ def _build_page() -> None:
             brand_home(subtitle="Task runs")
             ui.element("div").classes("header-separator")
             ui.label("Tasks").classes("header-tab header-tab-active")
+            ui.link("Feedback", page_link("/feedback")).classes("header-tab")
         with ui.row().classes("items-center gap-2 no-wrap"):
             instance_badge()
             with ui.button(icon="menu").props("flat round"):

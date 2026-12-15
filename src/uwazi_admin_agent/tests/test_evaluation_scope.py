@@ -207,6 +207,59 @@ def test_an_explicit_id_read_is_not_narrowed() -> None:
     assert [entity["shared_id"] for entity in found] == ["kept", "other"]
 
 
+def test_for_each_entity_with_processing_scope_dispatches_only_the_scoped_entities() -> None:
+    """The harness processing scope dispatches exactly its ids without searching."""
+    api = _SearchApi(
+        [
+            AgentEntity(
+                shared_id="kept",
+                title="Kept",
+                template_name="Recommendation",
+                metadata={"states": [{"value": "old"}], "judge": ["Doe"]},
+            ),
+            AgentEntity(
+                shared_id="disjoint",
+                title="Disjoint",
+                template_name="Recommendation",
+                metadata={"states": [{"value": "old"}]},
+            ),
+        ]
+    )
+    records: list[dict[str, Any]] = []
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(entity: dict[str, Any], read: Any) -> dict[str, Any]:
+        seen.append((entity["shared_id"], dict(entity["metadata"])))
+        return {"metadata": {"states": ["proposed"]}}
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        namespace = build_dry_run_namespace(
+            entity_api=api,
+            loop=loop,
+            file_repository=None,
+            default_language="en",
+            dry_run_records=records,
+            processing_scope={"kept"},
+            hidden_property="states",
+        )
+        summary = namespace["for_each_entity"](
+            handler,
+            template_name="Recommendation",
+            filters=[{"property_name": "states", "values": ["missing"]}],
+        )
+    finally:
+        loop.close()
+
+    assert [shared_id for shared_id, _metadata in seen] == ["kept"]
+    assert all("states" not in metadata for _shared_id, metadata in seen)
+    assert seen[0][1] == {"judge": ["Doe"]}
+    assert api.seen_filters == [] and api.seen_limits == []
+    assert summary["read"] == 1 and summary["truncated"] is False
+    assert [record["shared_id"] for record in records if record.get("op") == "update"] == ["kept"]
+
+
 def test_a_streaming_script_scores_the_holdout_outside_its_measured_filter() -> None:
     """`for_each_entity` resolved its own discovery: the held row got NO proposal.
 

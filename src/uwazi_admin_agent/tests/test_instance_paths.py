@@ -31,6 +31,8 @@ def test_two_instances_get_different_run_task_and_suggestion_paths(tmp_path: Pat
     assert a.runs_path != b.runs_path
     assert a.tasks_path != b.tasks_path
     assert a.suggestions_db != b.suggestions_db
+    assert a.feedback_db != b.feedback_db
+    assert a.reviews_path != b.reviews_path
 
 
 def test_the_same_url_gets_the_same_paths(tmp_path: Path) -> None:
@@ -51,6 +53,8 @@ def test_every_path_lives_under_the_instances_root(tmp_path: Path) -> None:
         paths.runs_path,
         paths.tasks_path,
         paths.suggestions_db,
+        paths.feedback_db,
+        paths.reviews_path,
     ):
         assert root in path.parents
 
@@ -65,6 +69,8 @@ def test_the_layout_matches_the_documented_tree(tmp_path: Path) -> None:
     assert paths.runs_path == paths.root / "runs"
     assert paths.tasks_path == paths.root / "tasks"
     assert paths.suggestions_db == paths.root / "suggestions.db"
+    assert paths.feedback_db == paths.root / "feedback.db"
+    assert paths.reviews_path == paths.root / "reviews"
 
 
 def test_the_instance_id_is_the_directory_name(tmp_path: Path) -> None:

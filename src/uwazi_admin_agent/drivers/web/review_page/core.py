@@ -80,6 +80,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
     check_drift,
     current_pass,
     discard_ids,
+    feedback_marks_for_run,
     get_drift_state,
     get_filter_counts,
     get_operation_rows,
@@ -426,6 +427,10 @@ def _change_table(state: dict[str, Any]) -> None:
           </q-td>
           <q-td key="actions" :props="props" class="text-no-wrap">
             <div v-if="!props.row.is_info" class="row items-center justify-end no-wrap actions-cell">
+              <q-icon v-if="props.row.feedback_marked" name="feedback" size="18px" color="purple-7"
+                      class="feedback-mark">
+                <q-tooltip>{{ props.row.feedback_tooltip }}</q-tooltip>
+              </q-icon>
               <q-btn v-if="!props.row.is_display_only && props.row.run_status !== 'applied'
                            && props.row.run_status !== 'discarded' && !props.row.rerun_blocked"
                      class="row-actions" outline round dense size="sm" icon="block" color="negative"
@@ -504,6 +509,10 @@ def _change_table(state: dict[str, Any]) -> None:
                     <q-tooltip>{{ c.note || 'Not independently runnable' }}</q-tooltip>
                   </q-icon>
                   <span class="sub-item-title">{{ c.label || c.target_text || 'Suggestion' }}</span>
+                  <q-icon v-if="c.feedback_marked" name="feedback" size="16px" color="purple-7"
+                          class="feedback-mark">
+                    <q-tooltip>{{ c.feedback_tooltip }}</q-tooltip>
+                  </q-icon>
                   <q-badge v-if="c.language" color="teal-9" class="lang-pill">{{ c.language }}</q-badge>
                   <q-badge v-if="c.status" class="status-pill" :class="'status-' + c.status_kind"
                            :title="c.status_note || ''">{{ c.status }}</q-badge>
@@ -1688,6 +1697,11 @@ def _reload_table(state: dict[str, Any]) -> None:
     state["loading"] = True
     try:
         rows, total = get_operation_rows(page_instance_url(), state["run_id"], _current_filter(state))
+        try:
+            feedback_marks = feedback_marks_for_run(page_instance_url(), state["run_id"])
+        except Exception:  # noqa: BLE001 — a feedback read failure must not break the table
+            logger.exception("could not load feedback marks for {}", state["run_id"])
+            feedback_marks = {}
         state["total"] = total
         base_url = page_instance_url()
         # Per-row Revert tooltip: each page reads its entities' backup dates (a
@@ -1718,6 +1732,7 @@ def _reload_table(state: dict[str, Any]) -> None:
                 labels=labels_for[id(item)],
                 types=types_for[id(item)],
                 titles=titles,
+                feedback_marks=feedback_marks,
             )
             for item in rows
         ]

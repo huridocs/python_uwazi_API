@@ -1,7 +1,9 @@
-"""The LLM-authored entity selector that picks a run's held-out test set.
+"""The LLM-authored entity selector that picks an entity population.
 
-The wizard asks the operator to DESCRIBE how the test entities should be
-chosen ("the 2024 judgments of the Kigali court", "these shared ids: ...",
+Two uses share one selector contract: the wizard's test-set selector (a held-out
+sample described by the operator) and the fill task's change-population selector
+(the entities matching a custom scope condition). The operator DESCRIBES the
+population ("the 2024 judgments of the Kigali court", "these shared ids: ...",
 "every entity modified since March"). A free-text instance search cannot
 express that — it has no property filters, no dates, no id lists — so the
 description is turned into a small Python selector by the LLM: the same
@@ -10,7 +12,8 @@ uses, in a read-only namespace, with ``result`` holding the chosen entities.
 
 Pure: the prompt builders, the output model, and the normalization of whatever
 the selector put in ``result``. The execution lives in
-:mod:`uwazi_admin_agent.use_cases.validation_sampling`.
+:mod:`uwazi_admin_agent.use_cases.validation_sampling` (test set) and
+:mod:`uwazi_admin_agent.use_cases.task_scope` (change population).
 """
 
 from __future__ import annotations
@@ -20,13 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from uwazi_admin_agent.domain.entity_dates import EntityDateScope
-
-SELECTOR_SYSTEM_PROMPT = """\
-You write ONE short Python snippet that SELECTS the entities of a Uwazi test
-set. The snippet is executed as-is in a read-only sandbox: it may only READ
-entities and must set the variable `result`.
-
+_SELECTOR_CONTRACT = """\
 ALREADY BOUND — never import them, never define them:
   query_entities(mode, language='en', limit=10000, search_term=None,
                  template_name=None, filters=None, published=None,
@@ -94,13 +91,13 @@ nothing):
 
 OUTPUT — set `result` to EITHER a list of shared ids (strings) or a list of
 entity dicts. Anything else is rejected:
-    # "newest 100 Documents that already have an Author value"
+    # entities matching a property filter:
     docs = query_entities_full(
         mode="by_filter", template_name="Document",
         filters=[{"property_name": "Author", "values": ["any"]}])
-    result = docs   # newest-first; the engine keeps the first 100
+    result = docs
     # a condition only Python can express: fetch BROADLY, filter, return ALL
-    # the matches (never slice the result to the requested size)
+    # the matches (never slice the result to a requested size)
     docs = query_entities_full(mode="by_template", template_name="Document")
     result = [d for d in docs if "imprisonment" in (d["title"] or "").lower()]
     # entities named explicitly by the operator:
@@ -118,6 +115,25 @@ RULES
     EVERY template by default even though they are not custom properties;
     filter them with `date_from`/`date_to`.
   - Never hardcode a shared id unless the operator supplied it.
+  - 10000 CAP: a search reads at most 10 000 entities (the Elasticsearch
+    window). `by_template` is newest-first, so it is the right call for "the
+    newest N"; if the needed entities may be older than that window, partition
+    with `by_filter` (specific labels or `values=["any"]`) and/or
+    `creationDate` `date_from`/`date_to` windows and query each part. Never
+    assume a template has fewer than 10 000 entities.
+  - Keep it short: one or two calls, no functions, no classes, no imports.
+"""
+
+SELECTOR_SYSTEM_PROMPT = (
+    """\
+You write ONE short Python snippet that SELECTS the entities of a Uwazi test
+set. The snippet is executed as-is in a read-only sandbox: it may only READ
+entities and must set the variable `result`.
+
+"""
+    + _SELECTOR_CONTRACT
+    + """
+TEST-SET RULES
   - ORDER: `by_text`/`by_filter`/`by_template` return NEWEST-CREATED FIRST.
     Return the population in the order the operator asked for; sort explicitly
     only when that order is not newest-first (e.g. "oldest first").
@@ -137,20 +153,41 @@ RULES
     filterable and select/multiselect/relationship, add
     `{"property_name": <measured>, "values": ["any"]}` to `filters` so every
     candidate you return can actually be scored.
-  - 10000 CAP: a search reads at most 10 000 entities (the Elasticsearch
-    window). `by_template` is newest-first, so it is the right call for "the
-    newest N"; if the needed entities may be older than that window, partition
-    with `by_filter` (specific labels or `values=["any"]`) and/or
-    `creationDate` `date_from`/`date_to` windows and query each part. Never
-    assume a template has fewer than 10 000 entities.
-  - Keep it short: one or two calls, no functions, no classes, no imports.
 
 INSTANCE SCHEMA (the real templates, properties and languages — never invent):
 {instance_schema}
 """
+)
+
+TASK_SCOPE_SYSTEM_PROMPT = (
+    """\
+You write ONE short Python snippet that SELECTS the entities matching a task's
+change-scope condition in a Uwazi instance. The snippet is executed as-is in a
+read-only sandbox: it may only READ entities and must set the variable `result`.
+
+"""
+    + _SELECTOR_CONTRACT
+    + """
+TASK-POPULATION RULES
+  - Return EVERY matching entity, in discovery order: there is NO sample cap.
+    Do not stop early and do not slice the result.
+  - The operator's condition is the whole population rule; the engine keeps
+    every entity you return (it still drops ids that do not belong to the
+    target template(s)).
+  - ORDER: return entities in the instance's discovery order. Do not re-sort
+    unless the operator's condition asks for an order.
+  - If the condition is only expressible in Python, fetch BROADLY, apply every
+    condition, and return ALL matches.
+  - The target property is NOT the selection criterion unless the operator's
+    condition names it; never filter by whether it already has a value.
+
+INSTANCE SCHEMA (the real templates, properties and languages — never invent):
+{instance_schema}
+"""
+)
 
 
-class ValidationSelector(BaseModel):
+class EntitySelector(BaseModel):
     """The selector code the LLM wrote for the operator's description."""
 
     python_code: str = Field(
@@ -168,16 +205,12 @@ def build_selector_request(
     sample_size: int,
     language: str,
     property_type: str = "",
-    entity_scope: str = "",
-    scope_filter: str = "",
-    entity_dates: EntityDateScope | None = None,
 ) -> str:
-    """The user prompt for the selector turn (pure).
+    """The user prompt for the test-set selector turn (pure).
 
-    ``entity_scope``/``scope_filter``/``entity_dates`` carry the wizard's
-    population answer ("Which entities should be included?"), so the sample is
-    drawn from the entities the task will actually process — a custom set that
-    falls outside the task population scores nothing.
+    The test-set selection is independent from the task's change population and
+    date scope: the operator describes the test entities directly, and the
+    harness scores the generated script against them in isolation.
     """
     templates = ", ".join(name for name in template_names if name.strip()) or "the templates the task targets"
     measured = f"{property_name} ({property_type})" if property_type.strip() else property_name
@@ -191,46 +224,43 @@ def build_selector_request(
         f"- Language row to read: {language}",
         f"- The engine keeps at most {max(1, int(sample_size))} eligible entities, in the order you return them.",
         "",
+        "Write the selector snippet and set `result`.",
     ]
-    lines.extend(
-        _population_lines(
-            property_name=property_name,
-            entity_scope=entity_scope,
-            scope_filter=scope_filter,
-            entity_dates=entity_dates,
-        )
-    )
-    lines.extend(["", "Write the selector snippet and set `result`."])
     return "\n".join(lines)
 
 
-def _population_lines(
+def build_task_scope_selector_request(
+    explanation: str,
     *,
-    property_name: str,
-    entity_scope: str,
-    scope_filter: str,
-    entity_dates: EntityDateScope | None,
-) -> list[str]:
-    """The task-population block of the selector request (pure)."""
-    lines = ["TASK POPULATION (the task only processes these entities; keep the test entities inside it):"]
-    condition = (scope_filter or "").strip()
-    if entity_scope == "filter" and condition:
-        lines.append(f"- The task processes entities matching: {condition}")
-        lines.append("- Every test entity MUST match that condition.")
-    elif entity_scope == "empty":
-        lines.append(f"- The task processes entities where {property_name} is empty.")
-        lines.append(
-            f"- A scored entity must already carry a value for {property_name}; draw the test set from entities "
-            "that DO carry one. The task's empty-value scope does NOT apply to the test set."
-        )
-    else:
-        lines.append("- All entities of the target template(s).")
-    if entity_dates is not None and entity_dates.has_bounds():
-        lines.append(
-            f"- Date created window: {entity_dates.summary_label()} (UTC days, inclusive); "
-            "filter discovery with creationDate date_from/date_to."
-        )
-    return lines
+    template_names: list[str],
+    language: str,
+    property_name: str = "",
+    property_type: str = "",
+) -> str:
+    """The user prompt for the task-scope selector turn (pure).
+
+    Supports both the test-set selector and the task-population selector.
+    """
+    templates = ", ".join(name for name in template_names if name.strip()) or "all templates"
+    lines = [
+        "OPERATOR CONDITION that selects the entities the task changes:",
+        (explanation or "").strip() or "(none given)",
+        "",
+        "CONSTRAINTS",
+        f"- Target template(s): {templates}",
+        f"- Language row to read: {language}",
+    ]
+    if property_name.strip():
+        target = f"{property_name} ({property_type})" if property_type.strip() else property_name
+        lines.append(f"- Target property (written by the task; not itself a selection rule): {target}")
+    lines.extend(
+        [
+            "",
+            "Return every matching entity in discovery order; the engine does not cap results.",
+            "Write the selector snippet and set `result`.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def selector_entity_dicts(value: Any) -> dict[str, dict[str, Any]]:
@@ -261,7 +291,7 @@ def selector_shared_ids(value: Any) -> list[str]:
     ``result = res`` instead of ``result = res.summary.shared_ids`` still works.
 
     A bound read helper that refuses (``"Error: 'by_ids' mode requires ..."``) or
-    a ``ValidationSelector`` object comes back as its STRING with no ids: taking
+    an ``EntitySelector`` object comes back as its STRING with no ids: taking
     an error message as an id would freeze a set of entities that do not exist.
     """
     if isinstance(value, str):
@@ -321,8 +351,10 @@ def shared_ids_in_text(text: str) -> list[str]:
 
 __all__ = [
     "SELECTOR_SYSTEM_PROMPT",
-    "ValidationSelector",
+    "TASK_SCOPE_SYSTEM_PROMPT",
+    "EntitySelector",
     "build_selector_request",
+    "build_task_scope_selector_request",
     "selector_entity_dicts",
     "selector_shared_ids",
     "shared_ids_in_text",

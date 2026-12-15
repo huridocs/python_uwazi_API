@@ -32,7 +32,6 @@ from typing import Any
 
 from loguru import logger
 
-from uwazi_admin_agent.domain.entity_dates import EntityDateScope
 from uwazi_admin_agent.domain.suggestion_scoring import value_in_language
 from uwazi_admin_agent.domain.validation import (
     VALIDATION_AUTOMATIC,
@@ -103,31 +102,14 @@ def _run_selector(entity_api: EntityApiPort, code: str) -> Any:
     return namespace.get("result")
 
 
-def _entity_in_scope(entity: Any, scope: EntityDateScope | None) -> bool:
-    """Whether one entity was created inside the run's date window (pure)."""
-    if scope is None:
-        return True
-    if isinstance(entity, dict):
-        creation = entity.get("creation_date")
-    else:
-        creation = getattr(entity, "creation_date", None)
-    return scope.matches(creation)
-
-
 def _selected(
     selected: list[str],
     entities_by_id: dict[str, Any],
     property_name: str,
     language: str,
     wanted: int,
-    entity_dates: EntityDateScope | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
-    """Keep the selected entities that carry a measurable value (pure).
-
-    Entities outside the task's Date created window are not part
-    of its population, so they cannot be scored: the test set is drawn from the
-    same entities the generated task will process.
-    """
+    """Keep the selected entities that carry a measurable value (pure)."""
     shared_ids: list[str] = []
     labels: dict[str, Any] = {}
     for shared_id in selected:
@@ -135,8 +117,6 @@ def _selected(
             break
         entity = entities_by_id.get(shared_id)
         if entity is None:
-            continue
-        if not _entity_in_scope(entity, entity_dates):
             continue
         value = _property_value(entity, property_name, language)
         if not _has_value(value):
@@ -151,7 +131,6 @@ async def resolve_validation_set(
     run_id: str,
     config: ValidationConfig,
     now: datetime | None = None,
-    entity_dates: EntityDateScope | None = None,
 ) -> ValidationSet | None:
     """Freeze a sample for one run, or None when nothing judgeable was found.
 
@@ -186,7 +165,7 @@ async def resolve_validation_set(
         # labels. Asking the model again could pick other entities, which is
         # how a copied task ended up scoring a different population.
         entities_by_id = await _entities_by_id(entity_api, named, {}, config.language)
-        shared_ids, labels = _selected(named, entities_by_id, property_name, config.language, wanted, entity_dates)
+        shared_ids, labels = _selected(named, entities_by_id, property_name, config.language, wanted)
     elif config.mode == VALIDATION_CUSTOM and selection_code:
         raw = await asyncio.to_thread(_run_selector, entity_api, selection_code)
         selected = selector_shared_ids(raw)
@@ -208,7 +187,7 @@ async def resolve_validation_set(
         missing = missing[: max(wanted, wanted * _SCAN_MULTIPLIER)]
         fetched_by_id = await _entities_by_id(entity_api, missing, entities_by_id, config.language)
         entities_by_id.update(fetched_by_id)
-        shared_ids, labels = _selected(selected, entities_by_id, property_name, config.language, wanted, entity_dates)
+        shared_ids, labels = _selected(selected, entities_by_id, property_name, config.language, wanted)
     else:
         candidates: list[Any] = []
         templates = config.template_names or [None]
@@ -217,7 +196,7 @@ async def resolve_validation_set(
                 continue
             found = await entity_api.get_entities_by_template(template_name, config.language, limit)
             candidates.extend(list(found._all_entities) or list(found.examples))
-        shared_ids, labels = _selected_from_entities(candidates, property_name, config.language, wanted, entity_dates)
+        shared_ids, labels = _selected_from_entities(candidates, property_name, config.language, wanted)
 
     if config.mode == VALIDATION_CUSTOM and len(shared_ids) < wanted:
         logger.warning(
@@ -280,7 +259,6 @@ def _selected_from_entities(
     property_name: str,
     language: str,
     wanted: int,
-    entity_dates: EntityDateScope | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Keep the first ``wanted`` entities carrying a measurable value (pure)."""
     by_id: dict[str, Any] = {}
@@ -290,7 +268,7 @@ def _selected_from_entities(
         if shared_id and shared_id not in by_id:
             by_id[shared_id] = entity
             order.append(shared_id)
-    return _selected(order, by_id, property_name, language, wanted, entity_dates)
+    return _selected(order, by_id, property_name, language, wanted)
 
 
 __all__ = ["resolve_validation_set"]

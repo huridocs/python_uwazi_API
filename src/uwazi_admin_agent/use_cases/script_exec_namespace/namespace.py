@@ -236,6 +236,10 @@ def build_dry_run_namespace(
     hidden_property: str | None = None,
     evaluation_scope: set[str] | None = None,
     evaluation_templates: set[str] | None = None,
+    processing_scope: set[str] | None = None,
+    discovery_scope: set[str] | None = None,
+    discovery_templates: set[str] | None = None,
+    max_read_entities: int | None = None,
     on_entities_read: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
     """Construct the dry-run exec namespace: REAL reads, recorded writes.
@@ -304,16 +308,36 @@ def build_dry_run_namespace(
     else:
         # Selection mode (or an apply run without budget wiring): loud refusals.
         llm_helpers = selection_llm_refusal()
+    effective_discovery_scope: set[str] | None = discovery_scope
+    if entity_scope is not None:
+        entity_set = set(entity_scope)
+        effective_discovery_scope = (
+            entity_set if effective_discovery_scope is None else effective_discovery_scope & entity_set
+        )
     namespace: dict[str, Any] = {
         "query_entities": (
             _dry_run_query_entities_unwired()
             if entity_api is None
-            else _real_sync_query_entities_factory(entity_api, loop, entity_dates)
+            else _real_sync_query_entities_factory(
+                entity_api,
+                loop,
+                entity_dates,
+                discovery_scope=effective_discovery_scope,
+                discovery_templates=discovery_templates,
+                max_read_entities=max_read_entities,
+            )
         ),
         "query_entities_full": (
             _dry_run_full_entities_unwired()
             if entity_api is None
-            else _real_full_entities_factory(entity_api, loop, entity_dates)
+            else _real_full_entities_factory(
+                entity_api,
+                loop,
+                entity_dates,
+                discovery_scope=effective_discovery_scope,
+                discovery_templates=discovery_templates,
+                max_read_entities=max_read_entities,
+            )
         ),
         **dry_writes,
         **_dry_run_parallel_write_aliases(dry_writes),
@@ -380,6 +404,7 @@ def build_dry_run_namespace(
         evaluation_scope=evaluation_scope,
         evaluation_templates=evaluation_templates,
         hidden_property=hidden_property,
+        processing_scope=processing_scope,
     )
     namespace["TARGET_SHARED_ID"] = target_shared_id
     return namespace

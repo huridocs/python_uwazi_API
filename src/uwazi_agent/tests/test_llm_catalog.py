@@ -50,7 +50,7 @@ def test_unknown_provider_raises_with_the_supported_names() -> None:
 
 
 def test_model_defaults_per_provider() -> None:
-    assert resolve_model(PROVIDERS["ollama"], {}) == "deepseek-v4.1-flash:1017-cloud"
+    assert resolve_model(PROVIDERS["ollama"], {}) == "deepseek-v4.1-flash:1214-cloud"
     assert resolve_model(PROVIDERS["opencode"], {}) == "deepseek-v4.1-flash"
 
 
@@ -133,17 +133,17 @@ def test_invalid_max_output_tokens_raises(raw: str) -> None:
 def test_cli_model_refs() -> None:
     # The shipped ollama id carries a ``-cloud`` suffix (not ``:cloud``), so it
     # reaches the CLI unchanged — the exact reference the tool has always used.
-    assert cli_model_id(PROVIDERS["ollama"], "deepseek-v4.1-flash:1017-cloud") == "deepseek-v4.1-flash:1017-cloud"
+    assert cli_model_id(PROVIDERS["ollama"], "deepseek-v4.1-flash:1214-cloud") == "deepseek-v4.1-flash:1214-cloud"
     assert cli_model_id(PROVIDERS["ollama"], "some-model:cloud") == "some-model"
     assert cli_model_id(PROVIDERS["opencode"], "deepseek-v4.1-flash") == "deepseek-v4.1-flash"
     assert (
-        cli_model_ref(PROVIDERS["ollama"], "deepseek-v4.1-flash:1017-cloud") == "ollama-cloud/deepseek-v4.1-flash:1017-cloud"
+        cli_model_ref(PROVIDERS["ollama"], "deepseek-v4.1-flash:1214-cloud") == "ollama-cloud/deepseek-v4.1-flash:1214-cloud"
     )
     assert cli_model_ref(PROVIDERS["opencode"], "deepseek-v4.1-flash") == "opencode/deepseek-v4.1-flash"
     assert cli_model_ref(PROVIDERS["openrouter"], "vendor/model") == "openrouter/vendor/model"
 
 
 def test_active_model_name_labels_provider_and_model() -> None:
-    assert active_model_name({}) == "ollama/deepseek-v4.1-flash:1017-cloud"
+    assert active_model_name({}) == "ollama/deepseek-v4.1-flash:1214-cloud"
     assert active_model_name({"LLM_PROVIDER": "opencode"}) == "opencode/deepseek-v4.1-flash"
     assert active_model_name({"LLM_PROVIDER": "opencode", "OPENCODE_MODEL": "kimi-k3"}) == "opencode/kimi-k3"

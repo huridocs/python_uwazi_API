@@ -36,12 +36,13 @@ from loguru import logger
 from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope, epoch_ms
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmUsage
-from uwazi_admin_agent.domain.plan_intent import PlanOutcome, plan_outcome, plan_refusal
+from uwazi_admin_agent.domain.plan_intent import TABLE_CHANGE_OPS, PlanOutcome, plan_outcome, plan_refusal
 from uwazi_admin_agent.domain.property_evidence import basis_context_text
 from uwazi_admin_agent.domain.review_refresh import ReconciliationSummary
 from uwazi_admin_agent.domain.suggestion import (
     INFO_OP,
     PROPERTY_OPS,
+    SKIPPED_OP,
     TITLE_PROPERTY,
     PredictionAttemptStatus,
     PredictionPass,
@@ -52,6 +53,7 @@ from uwazi_admin_agent.domain.suggestion import (
 from uwazi_admin_agent.domain.suggestion_scoring import (
     compare_values,
     drop_unchanged_property_rows,
+    records_in_scope,
     records_to_suggestions,
     value_in_language,
 )
@@ -428,6 +430,8 @@ class GeneratePredictionsUseCase:
         hidden_property: str | None = None,
         entity_dates: EntityDateScope | None = None,
         missing_shared_ids: Iterable[str] | None = None,
+        processing_scope: list[str] | None = None,
+        discovery_templates: list[str] | None = None,
     ) -> PredictionPass:
         """Run one prediction pass and persist its suggestions.
 
@@ -467,7 +471,13 @@ class GeneratePredictionsUseCase:
             # validation pass owns must stay untouched (the store protects them
             # too, this keeps them out of the plan in the first place).
             excluded -= set(scope or ())
+        processing = set(processing_scope) if processing_scope is not None else None
+        if not is_validation_pass and processing is not None:
+            processing -= excluded
+            if scope is not None:
+                processing &= set(scope)
         now = datetime.now(timezone.utc)
+        entities_total = len(processing) if processing is not None else (len(scope) if scope is not None else 0)
         existing_pass = self._store.get_pass(run_id)
         pass_row = (
             existing_pass.model_copy(
@@ -475,7 +485,7 @@ class GeneratePredictionsUseCase:
                     "status": PredictionAttemptStatus.RUNNING,
                     "budget": budget,
                     "spent": LlmUsage(),
-                    "entities_total": len(scope) if scope is not None else 0,
+                    "entities_total": entities_total,
                     "entities_done": 0,
                     "entity_scope": scope,
                     "error": None,
@@ -487,7 +497,7 @@ class GeneratePredictionsUseCase:
                 run_id=run_id,
                 status=PredictionAttemptStatus.RUNNING,
                 budget=budget,
-                entities_total=len(scope) if scope is not None else 0,
+                entities_total=entities_total,
                 entity_scope=scope,
                 created_at=now,
             )
@@ -497,8 +507,53 @@ class GeneratePredictionsUseCase:
         ledger = LlmLedger(budget)
         records: list[dict[str, Any]] = []
         result, error, aborted = await asyncio.to_thread(
-            self._run_script, script, records, ledger, run_id, scope, excluded, hidden_property, entity_dates
+            self._run_script,
+            script,
+            records,
+            ledger,
+            run_id,
+            scope,
+            excluded,
+            hidden_property,
+            entity_dates,
+            processing,
+            discovery_templates,
         )
+        raw_change_ops = sum(1 for record in records if str(record.get("op") or "") in TABLE_CHANGE_OPS)
+        scope_all_held_out = False
+        if processing is not None:
+            records = records_in_scope(records, processing)
+            if error is None and not aborted:
+                kept_change_ops = sum(1 for record in records if str(record.get("op") or "") in TABLE_CHANGE_OPS)
+                kept_skipped = any(str(record.get("op") or "") == SKIPPED_OP for record in records)
+                if raw_change_ops and not kept_change_ops and not kept_skipped:
+                    if not processing:
+                        # Every entity of the change scope is in the validation holdout:
+                        # the production table is empty by design, not a script failure.
+                        scope_all_held_out = True
+                    else:
+                        sample = ", ".join(sorted(processing)[:5])
+                        message = (
+                            f"The script recorded {raw_change_ops} change operation(s), but none for the "
+                            f"task's change population ({len(processing)} "
+                            f"{'entity' if len(processing) == 1 else 'entities'}: {sample}). "
+                            "Operations for entities outside that population were discarded, so there is "
+                            "nothing to run for this task. The script must cover the scoped entities: use "
+                            "`for_each_entity(handler)` (the harness dispatches exactly the scoped entities) "
+                            "or `query_entities(mode='by_ids', shared_ids=[...])`."
+                        )
+                        logger.warning("prediction pass REFUSED run={}: {}", run_id, message)
+                        final = pass_row.model_copy(
+                            update={
+                                "status": PredictionAttemptStatus.FAILED,
+                                "spent": ledger.snapshot(),
+                                "error": message,
+                                "refused_commit": True,
+                                "finished_at": datetime.now(timezone.utc),
+                            }
+                        )
+                        self._store.save_pass(final)
+                        raise PredictionPassError(message, refused=False)
         # 1. RENDER the plan into the rows the table would show. Hydration is what
         #    reveals that a proposed value equals the stored one; the outcome
         #    filter turns such rows into display-only ``matched`` evidence. Both
@@ -539,7 +594,7 @@ class GeneratePredictionsUseCase:
         #    run. (A budget abort and a script error keep their own handling
         #    below.)
         refusal: str | None = None
-        if error is None and not aborted:
+        if error is None and not aborted and not scope_all_held_out:
             refusal = plan_refusal(records, suggestions, plan_kind, result)
             if refusal is not None and missing_shared_ids and self._every_row_missing(run_id, missing_shared_ids):
                 # The script can no longer produce a row for ANY entity the
@@ -703,6 +758,8 @@ class GeneratePredictionsUseCase:
         excluded: set[str] | None = None,
         hidden_property: str | None = None,
         entity_dates: EntityDateScope | None = None,
+        processing_scope: set[str] | None = None,
+        discovery_templates: list[str] | None = None,
     ) -> tuple[str | None, str | None, bool]:
         """Execute the script on a worker thread's own loop (the sandbox pattern).
 
@@ -742,6 +799,9 @@ class GeneratePredictionsUseCase:
                 exclude_scope=excluded or None,
                 hidden_property=hidden_property,
                 entity_dates=entity_dates,
+                processing_scope=processing_scope,
+                discovery_scope=processing_scope,
+                discovery_templates=set(discovery_templates) if discovery_templates else None,
                 # The streaming driver reports each page it reads, so a long
                 # for_each_entity pass ticks entities_done instead of showing a
                 # spinner for an hour.

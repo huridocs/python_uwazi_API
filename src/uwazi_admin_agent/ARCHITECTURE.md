@@ -146,6 +146,39 @@ task / CLI / web
 The generated script runs inside `use_cases/script_exec_namespace/`; it only
 sees the bound helpers, never free-form network or DB access.
 
+## Task creation runs in a worker process
+
+Generation + the automatic planning pass are the largest allocators in the
+product. Running them in the long-lived NiceGUI process left freed pages in
+that process's per-thread allocator arenas (RSS never returned until a restart),
+and a runaway pass could take every operator's session down. Task creation is
+therefore split across a process boundary:
+
+- `drivers/web/task_protocol.py` — the stdlib-only wire contract: one JSON
+  payload on stdin, newline-delimited stage/result/error events on stdout,
+  loguru output on stderr, and stable exit codes. Secrets (the Uwazi password
+  and the cached `connect.sid`) travel on stdin, never argv.
+- `drivers/web/task_worker.py` — the child entry point. It opts into
+  `PR_SET_PDEATHSIG`, reserves stdout for the protocol (Python's `sys.stdout`
+  is pointed at stderr), reads the payload before importing the application,
+  anchors the memory guard to its own fresh baseline, then runs the unchanged
+  `run_service.generation.create_and_generate`. Its per-run log is
+  `runs/<name>/worker.log`.
+- `drivers/web/run_service/task_runner.py` — the parent side. It admits one
+  creation at a time (FIFO; `ADMIN_MAX_CONCURRENT_TASKS`), spawns the worker,
+  pumps its stage events into the per-run claim (a queued task shows "Waiting
+  to start"), enforces the outer timeout + hard-RSS backstop, and maps the
+  terminal event back to `GenerateError`/`GenerationIncomplete` so the wizard's
+  UI branches are unchanged.
+
+Because the worker exits after every task, the OS reclaims everything it
+allocated; the web process stays at its baseline and never needs a restart
+policy. `ADMIN_PASS_MAX_GROWTH_MB` bounds the child's growth over its own start
+RSS; `PASS_MAX_RSS_MB` remains the absolute backstop. `regenerate_from_chat`
+(the chat's Run button) still runs in the web process today, so a follow-up
+should route it through the same protocol rather than reintroducing the
+plateau there.
+
 ## Web driver packages
 
 The old three god files are now packages. Public imports are unchanged because
@@ -156,8 +189,9 @@ each `__init__.py` re-exports the original names.
   - `wiring.py` — instance paths + suggestion-store construction
   - `runs.py` — list/get/delete/rename runs, audit history, cache
   - `documents.py` — segmentation + document bytes
-  - `chat.py` — clarify/compact prompt
+  - `chat.py` — clarify prompt
   - `generation.py` — create/generate/regenerate, prediction passes
+  - `task_runner.py` — task-creation queue, worker spawn/supervision/outcome
   - `table.py` — refresh from Uwazi + preflight
   - `review.py` — review-table reads, filters, discard/restore
   - `apply.py` — apply the reviewed rows

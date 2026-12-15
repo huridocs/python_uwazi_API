@@ -439,3 +439,106 @@ def test_out_of_scope_entity_reads_return_empty_shapes() -> None:
     assert namespace["get_segmentation"]("other") is None
     with pytest.raises(RuntimeError, match="entity_repository"):
         namespace["get_entity_files"]("s1")
+
+
+def test_processing_scope_filters_discovery_but_keeps_explicit_reference_reads() -> None:
+    api = InMemoryEntityApi([AgentEntity(shared_id=f"s{n}", title=f"T{n}", template_name="Case") for n in range(1, 6)])
+    namespace = build_dry_run_namespace(
+        entity_api=api,
+        loop=asyncio.new_event_loop(),
+        file_repository=None,
+        default_language="en",
+        dry_run_records=[],
+        discovery_scope={"s1"},
+    )
+    script = """
+discovered = query_entities_full(mode="by_template", template_name="Case", limit=5)
+reference = query_entities(mode="by_ids", shared_ids=["s4"], language="en")
+result = ([e["shared_id"] for e in discovered], [e["shared_id"] for e in reference])
+"""
+    result, error = run_script_sync(script, namespace)
+
+    assert error is None, error
+    assert result == "(['s1'], ['s4'])"
+
+
+def test_discovery_scope_only_narrows_the_target_templates() -> None:
+    api = InMemoryEntityApi(
+        [
+            AgentEntity(shared_id="s1", title="Target", template_name="Case"),
+            AgentEntity(shared_id="s2", title="Other target", template_name="Case"),
+            AgentEntity(shared_id="c1", title="Catalog", template_name="Catalog"),
+            AgentEntity(shared_id="c2", title="Catalog 2", template_name="Catalog"),
+        ]
+    )
+    namespace = build_dry_run_namespace(
+        entity_api=api,
+        loop=asyncio.new_event_loop(),
+        file_repository=None,
+        default_language="en",
+        dry_run_records=[],
+        discovery_scope={"s1"},
+        discovery_templates={"Case"},
+    )
+    script = """
+target = query_entities_full(mode="by_template", template_name="Case", limit=10)
+catalog = query_entities_full(mode="by_template", template_name="Catalog", limit=10)
+result = ([e["shared_id"] for e in target], [e["shared_id"] for e in catalog])
+"""
+    result, error = run_script_sync(script, namespace)
+
+    assert error is None, error
+    assert result == "(['s1'], ['c1', 'c2'])"
+
+
+def test_read_budget_exhaustion_raises_a_catchable_runtime_error() -> None:
+    api = InMemoryEntityApi([AgentEntity(shared_id=f"s{n}", title=f"T{n}", template_name="Case") for n in range(1, 6)])
+    namespace = build_dry_run_namespace(
+        entity_api=api,
+        loop=asyncio.new_event_loop(),
+        file_repository=None,
+        default_language="en",
+        dry_run_records=[],
+        max_read_entities=3,
+    )
+    script = """
+first = query_entities_full(mode="by_template", template_name="Case", limit=10)
+try:
+    query_entities_full(mode="by_template", template_name="Case", limit=10)
+    outcome = "no error"
+except Exception as exc:
+    outcome = str(exc)
+result = (len(first), outcome)
+"""
+    result, error = run_script_sync(script, namespace)
+
+    assert error is None, error
+    assert result.startswith("(5, ")
+    assert "read budget of 3 entities exhausted" in result
+    assert "for_each_entity" in result
+
+
+def test_processing_scope_read_budget_counts_only_scoped_discovery_entities() -> None:
+    """Scanning a big template under a 1-entity scope must not exhaust the 20k read budget."""
+    entities = [AgentEntity(shared_id="s1", title="Scoped", template_name="Case")]
+    entities.extend(AgentEntity(shared_id=f"raw-{n}", title="", template_name="Case") for n in range(10000))
+    api = InMemoryEntityApi(entities)
+    namespace = build_dry_run_namespace(
+        entity_api=api,
+        loop=asyncio.new_event_loop(),
+        file_repository=None,
+        default_language="en",
+        dry_run_records=[],
+        discovery_scope={"s1"},
+    )
+    script = """
+pages = []
+for _ in range(3):
+    rows = query_entities_full(mode="by_template", template_name="Case", limit=10000)
+    pages.append(rows if isinstance(rows, str) else [row["shared_id"] for row in rows])
+result = str(pages)
+"""
+    result, error = run_script_sync(script, namespace)
+
+    assert error is None, error
+    assert result == "[['s1'], ['s1'], ['s1']]"

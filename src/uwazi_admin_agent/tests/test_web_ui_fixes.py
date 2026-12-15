@@ -56,30 +56,51 @@ def _correction(shared_id: str, **overrides: object) -> SuggestionCorrection:
 
 
 def test_tasks_csv_quotes_a_multiline_prompt_into_one_cell() -> None:
-    text = tasks_csv([{"run_id": "run-1", "status": "planned", "prompt": "line one\nline two", "modified": 3}])
+    text = tasks_csv(
+        [
+            {
+                "run_id": "run-1",
+                "prompt": "line one\nline two",
+                "validated_prompt": "line one\nline two, clarified",
+                "task_scope": {"mode": "filter", "scope_filter": "court is Kigali"},
+            }
+        ]
+    )
 
     rows = list(csv.DictReader(io.StringIO(text)))
     assert len(rows) == 1
     assert rows[0]["run_id"] == "run-1"
     assert rows[0]["prompt"] == "line one\nline two"
-    assert rows[0]["modified"] == "3"
+    assert rows[0]["validated_prompt"] == "line one\nline two, clarified"
+    assert rows[0]["task_scope"] == '{"mode":"filter","scope_filter":"court is Kigali"}'
     # Missing keys are empty cells, never a shifted row.
-    assert rows[0]["validated_prompt"] == ""
+    assert rows[0]["llm_budget"] == ""
 
 
 def test_tasks_csv_header_is_the_export_contract() -> None:
     header = tasks_csv([]).strip().split(",")
     assert header == [f'"{column}"' for column in EXPORT_COLUMNS]
     assert "prompt" in EXPORT_COLUMNS and "validated_prompt" in EXPORT_COLUMNS
+    for column in ("task_scope", "validation_config", "entity_dates", "llm_budget", "feedback"):
+        assert column in EXPORT_COLUMNS
+    for column in ("status", "created_at", "last_executed_at", "modified", "deleted", "created", "rewired", "error"):
+        assert column not in EXPORT_COLUMNS
+    assert "script_llm" not in EXPORT_COLUMNS
 
 
-def test_tasks_csv_renders_datetimes_as_iso_and_none_as_empty() -> None:
-    from datetime import datetime, timezone
-
-    text = tasks_csv([{"run_id": "r", "created_at": datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc), "error": None}])
+def test_tasks_csv_renders_models_and_dicts_as_json_and_none_as_empty() -> None:
+    text = tasks_csv(
+        [
+            {
+                "run_id": "r",
+                "entity_dates": {"created_from": "2026-01-01", "created_to": "2026-01-31"},
+                "llm_budget": None,
+            }
+        ]
+    )
     row = next(csv.DictReader(io.StringIO(text)))
-    assert row["created_at"].startswith("2026-01-02T03:04")
-    assert row["error"] == ""
+    assert row["entity_dates"] == '{"created_from":"2026-01-01","created_to":"2026-01-31"}'
+    assert row["llm_budget"] == ""
 
 
 # --- multiple corrections -----------------------------------------------------

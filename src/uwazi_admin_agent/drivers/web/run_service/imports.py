@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import yaml
 from loguru import logger
 
+from uwazi_admin_agent.adapters.sqlite_feedback_store import SqliteFeedbackStore
 from uwazi_admin_agent.domain.instance_paths import InstancePaths
 from uwazi_admin_agent.domain.run_name import validate_run_name
 from uwazi_admin_agent.domain.task_import import ImportedTask, imported_manifest
@@ -31,6 +32,7 @@ def create_not_planned_tasks(
     created_by: str = "",
     paths: InstancePaths | None = None,
     store: BackupStorePort | None = None,
+    feedback_store: SqliteFeedbackStore | None = None,
 ) -> tuple[str, ...]:
     """Write imported task manifests + prompt YAMLs; never generate.
 
@@ -75,6 +77,9 @@ def create_not_planned_tasks(
                 created_by=created_by or None,
             ),
         )
+        if task.feedback:
+            feedback = feedback_store or SqliteFeedbackStore(target.feedback_db)
+            feedback.import_feedback(task.feedback, name)
         created.append(name)
 
     logger.info("imported {} not-planned task(s)", len(created))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
@@ -9,16 +10,21 @@ from typing import Any
 import yaml
 
 from uwazi_admin_agent.adapters.audit_log_adapter import JsonlAuditLog
+from uwazi_admin_agent.adapters.sqlite_feedback_store import SqliteFeedbackStore
 from uwazi_admin_agent.domain.audit_record import AuditRecord, AuditStep
+from uwazi_admin_agent.domain.instance_paths import InstancePaths
 from uwazi_admin_agent.domain.manifest import MigrationManifest
-from uwazi_admin_agent.domain.run_name import validate_run_name
+from uwazi_admin_agent.domain.prompt_feedback import portable_feedback
+from uwazi_admin_agent.domain.run_name import free_copy_name, validate_run_name
 from uwazi_admin_agent.domain.task_export import tasks_csv
+from uwazi_admin_agent.domain.task_import import ImportedTask
 from uwazi_admin_agent.drivers.runtime import build_audit_log, build_backup_store
+from uwazi_admin_agent.drivers.web import operation_gate
 from uwazi_admin_agent.ports.audit_log_port import AuditLogPort
 from uwazi_admin_agent.ports.backup_store_port import BackupStorePort
 
 from .models import ExecutionEvent, RunDetail, RunResults, RunSummary
-from .wiring import _paths, build_suggestion_store
+from .wiring import _paths, build_feedback_store, build_suggestion_store
 
 
 def _touch_counts(manifest: MigrationManifest) -> tuple[int, int, int, int]:
@@ -93,40 +99,104 @@ def get_run(url: str, run_id: str) -> RunDetail:
     )
 
 
-def export_tasks_csv(url: str, run_ids: Iterable[str] | None = None) -> str:
-    """Runs of ONE instance as CSV text, prompts included.
+def export_tasks_csv(
+    url: str,
+    run_ids: Iterable[str] | None = None,
+    *,
+    backup_store: BackupStorePort | None = None,
+    feedback_store: SqliteFeedbackStore | None = None,
+) -> str:
+    """Runs of ONE instance as portable task-definition CSV text.
 
     ``run_ids`` narrows the file to the tasks the operator selected in the
-    export modal (in the order given); ``None`` exports every run. Reads each
+    export modal (the order given); ``None`` exports every run. Reads each
     manifest once (the same store the table reads) so the export is a snapshot
-    taken at the click, not a live join: a run deleted mid-export cannot
-    produce a half row. An unreadable manifest is skipped, matching
-    :func:`list_runs`.
+    taken at the click, not a live join. The columns are the task definition:
+    prompts, entity scope, test-set recipe, entity dates, AI allowance and
+    feedback. Lifecycle state and the custom script-LLM provider are excluded.
     """
-    store = build_backup_store(url)
+    store = backup_store or build_backup_store(url)
+    feedback = feedback_store or build_feedback_store(url)
     rows: list[dict[str, Any]] = []
     for run_id in store.list_runs() if run_ids is None else run_ids:
         try:
             manifest = store.load_manifest(run_id)
         except FileNotFoundError:
             continue
-        modified, deleted, created, rewired = _touch_counts(manifest)
+        feedback_entries = feedback.list_feedback(manifest.run_id)
+        feedback_cell = (
+            json.dumps(
+                [portable_feedback(entry).model_dump(mode="json") for entry in feedback_entries],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            if feedback_entries
+            else ""
+        )
         rows.append(
             {
                 "run_id": manifest.run_id,
-                "status": manifest.status.value,
-                "created_at": manifest.created_at,
-                "last_executed_at": manifest.last_executed_at,
-                "modified": modified,
-                "deleted": deleted,
-                "created": created,
-                "rewired": rewired,
                 "prompt": manifest.prompt,
                 "validated_prompt": manifest.validated_prompt,
-                "error": manifest.error,
+                "task_scope": manifest.task_scope,
+                "validation_config": manifest.validation_config,
+                "entity_dates": manifest.entity_dates,
+                "llm_budget": manifest.llm_budget,
+                "feedback": feedback_cell,
             }
         )
     return tasks_csv(rows)
+
+
+def copy_task(
+    url: str,
+    run_id: str,
+    user: str,
+    *,
+    name: str | None = None,
+    paths: InstancePaths | None = None,
+    backup_store: BackupStorePort | None = None,
+) -> str:
+    """Create a fresh drafted task copying a source task's full definition.
+
+    Copies the instructions (original + validated prompt), entity scope,
+    test-set recipe, entity-date window, AI allowance and custom script-LLM
+    provider choice. Runtime state (script, rows, writes) and feedback stay
+    with the source. The copied task starts ``NOT_PLANNED`` so the operator
+    reviews it and runs Prepare task explicitly.
+    """
+    from .imports import create_not_planned_tasks
+    from .scope import task_scope_from_dict
+    from .validation import run_validation_config, validation_config_from_dict
+
+    source_id = validate_run_name(run_id)
+    store = backup_store or build_backup_store(url)
+    manifest = store.load_manifest(source_id)
+    taken = list(store.list_runs())
+    taken.extend(claim.run_id for claim in operation_gate.run_claims(url))
+    new_name = validate_run_name(name) if name else free_copy_name(source_id, taken)
+    task_scope = task_scope_from_dict(manifest.task_scope)
+    validation_config = validation_config_from_dict(manifest.validation_config)
+    if validation_config is None:
+        validation_config = run_validation_config(url, source_id, paths=paths, backup_store=store)
+    task = ImportedTask(
+        run_id=source_id,
+        prompt=manifest.prompt,
+        validated_prompt=manifest.validated_prompt,
+        task_scope=task_scope,
+        validation_config=validation_config,
+        entity_dates=manifest.entity_dates,
+        llm_budget=manifest.llm_budget,
+        script_llm=manifest.script_llm,
+    )
+    create_not_planned_tasks(
+        url,
+        [(new_name, task)],
+        created_by=user,
+        paths=paths,
+        store=store,
+    )
+    return new_name
 
 
 def get_run_audit(url: str, run_id: str) -> list[AuditRecord]:
@@ -237,6 +307,8 @@ def delete_run(url: str, run_id: str) -> None:
     # The suggestion DB is one shared file, so a run's rows do not disappear
     # with its folder: they are deleted explicitly here.
     build_suggestion_store(url).delete_run(run_id)
+    # Feedback, prompt threads and review packs live in their own per-instance
+    # files (feedback.db / reviews/): they intentionally survive task deletion.
 
 
 def rename_run(url: str, old_id: str, new_id: str) -> None:
@@ -265,3 +337,6 @@ def rename_run(url: str, old_id: str, new_id: str) -> None:
     # SQLite database keyed by run_id — renaming only the folder left the
     # renamed run's review page empty and the old id's rows orphaned.
     build_suggestion_store(url).rename_run(old_id, new_id)
+    # Feedback and prompt threads use soft run_id references in feedback.db;
+    # re-key them explicitly so the renamed run keeps its feedback history.
+    build_feedback_store(url).rename_run(old_id, new_id)

@@ -28,6 +28,7 @@ from uwazi_admin_agent.domain.guided_task import (
     GOAL_FILL,
     GOALS,
     OUTPUT_SPECIFIC,
+    task_scope_config_from_answers,
 )
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmPrice, with_default_backstops
 from uwazi_admin_agent.domain.prompt_validation import QuestionAnswer, build_final_prompt
@@ -37,7 +38,7 @@ from uwazi_admin_agent.domain.script_llm import (
     ScriptLlmConfig,
     script_llm_env,
 )
-from uwazi_admin_agent.domain.validation_note import validation_note_to_user_block
+from uwazi_admin_agent.domain.task_scope import TaskScopeConfig
 from uwazi_admin_agent.drivers.web import operation_gate
 
 # Import for its side effect: the ``@ui.page("/review/{run_id}")`` route registers
@@ -46,9 +47,11 @@ from uwazi_admin_agent.drivers.web import review_page as _review_page_module  # 
 from uwazi_admin_agent.drivers.web import task_page as _task_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web.run_service import (
     GenerationIncomplete,
+    TaskRequest,
     clarify_prompt,
-    create_and_generate,
     list_runs,
+    run_task_in_worker,
+    waiting_note,
 )
 from uwazi_admin_agent.drivers.web.session import (
     credentials_for_instance,
@@ -59,6 +62,7 @@ from uwazi_admin_agent.drivers.web.task_dialogs import (
     modal_header,
 )
 from uwazi_agent.llm_catalog import resolve_prices
+from uwazi_api.adapters.login_session_cache import cached_login_session
 
 from .broadcast import _broadcast_rows
 from .guided_form import build_guided_step, ensure_guided_form, start_guided_flow
@@ -116,8 +120,8 @@ def _sync_step_indicator(state: dict[str, Any], active: str | None) -> None:
         progress.value = index / len(path)
 
 
-def _new_task_wizard() -> None:
-    """Open the new-task wizard on its first step."""
+def _new_task_wizard(prefill_prompt: str = "", prefill_name: str = "") -> None:
+    """Open the new-task wizard on its first step (optionally prefilled)."""
     state: dict[str, Any] = {"name": "", "prompt": "", "final_prompt": ""}
 
     with ui.dialog() as dialog, ui.card().classes("w-full max-w-4xl uw-dialog uw-dialog-wide"):
@@ -146,6 +150,18 @@ def _new_task_wizard() -> None:
             stepper.on_value_change(lambda event: _sync_step_indicator(state, str(event.value or "")))
         _sync_test_set_step(state)
         _sync_step_indicator(state, stepper.value)
+        if prefill_name:
+            state["_details_name_input"].value = prefill_name
+        if prefill_prompt:
+            prompt_text = prefill_prompt.strip()
+            state["_details_prompt_input"].value = prefill_prompt
+            state["_goal_input"].value = GOAL_CUSTOM
+            state["_prompt_source"] = GOAL_CUSTOM
+            state["prompt"] = prompt_text
+            state["_prompt_base"] = prompt_text
+            state["_clarify_base"] = prompt_text
+            state["final_prompt"] = prompt_text
+            _sync_step_indicator(state, "name")
         dialog.open()
         # Enter walks to the next screen (Next / Continue / Confirm / Generate)
         # from any control that does not own the key itself; the guided form's
@@ -359,13 +375,7 @@ def _render_validate_idle(state: dict[str, Any], container: Any) -> None:
     """Show the pre-validation state: a Validate button (validation is opt-in)."""
     container.clear()
     with container:
-        keeps_set = _validation_goal(state) == GOAL_FILL
-        ui.label(
-            "Ask the LLM what it understood from your prompt before generating. It also sees the test set you "
-            "chose, so its questions can be about what the score will measure."
-            if keeps_set
-            else "Ask the LLM what it understood from your prompt before generating."
-        ).classes("text-body1 q-mb-md")
+        ui.label("Ask the LLM what it understood from your prompt before generating.").classes("text-body1 q-mb-md")
         with ui.row().classes("q-mt-lg w-full justify-end"):
             ui.button("Cancel", on_click=lambda: state["_dialog"].close()).props("flat no-caps").classes("uw-btn-ghost")
             ui.button("Back", on_click=lambda: _wizard_validate_back(state)).props("flat no-caps").classes("uw-btn-ghost")
@@ -409,10 +419,9 @@ async def _do_clarify(state: dict[str, Any], container: Any) -> None:
         _render_validation_error(state, container, RuntimeError("your session ended — log in again"))
         return
     try:
-        # The test-set and allowance steps run BEFORE this call, so the operator's
-        # decisions are folded into the clarify prompt: the LLM tailors its
-        # restatement and questions to the score that will be measured and to
-        # what the task can afford.
+        # The allowance step runs BEFORE this call, so the operator's AI cap is
+        # folded into the clarify prompt; the test set stays hidden from the
+        # clarification/generation prompt (the harness owns it).
         understanding = await asyncio.to_thread(
             asyncio.run,
             clarify_prompt(
@@ -421,7 +430,6 @@ async def _do_clarify(state: dict[str, Any], container: Any) -> None:
                 credentials.user,
                 credentials.password,
                 allowance_note=allowance_note_to_user_block(_wizard_budget(state)),
-                validation_note=validation_note_to_user_block(_wizard_validation_config(state)),
             ),
         )
     except Exception as exc:  # noqa: BLE001
@@ -568,8 +576,11 @@ def _refresh_generate_prompt(state: dict[str, Any]) -> None:
     state["final_prompt"] = state.get("validated_prompt") or state.get("_prompt_base") or state.get("prompt") or ""
     # The date scope is appended here, not earlier: validation rewriting the
     # prompt must not erase it, and changing the dates on the step must replace
-    # the existing block instead of stacking a second one.
-    state["final_prompt"] = append_entity_date_scope(state["final_prompt"], _wizard_date_scope(state))
+    # the existing block instead of stacking a second one. A fill task's date
+    # window is harness-owned (the manifest entity_dates + task-scope resolver
+    # enforce it), so its prompt stays population-agnostic.
+    if _validation_goal(state) != GOAL_FILL:
+        state["final_prompt"] = append_entity_date_scope(state["final_prompt"], _wizard_date_scope(state))
     display = state.get("_generate_prompt_display")
     if display is not None:
         display.value = state["final_prompt"]
@@ -640,7 +651,9 @@ def _render_test_set_step(state: dict[str, Any]) -> None:
         ui.label(
             "A test set is a few entities kept away from the AI. The finished task is scored on them, "
             "so you see how well it really works instead of how well it fits the examples the AI read. "
-            "Those entities are not changed by the task unless you later remove them from the test set."
+            "The test set is independent from the entities the task changes: it may be disjoint from "
+            "them, and any overlap is kept out of the task's production rows by the harness. Test "
+            "entities get validation suggestions that are never applied."
         ).classes("text-body2 text-grey-7 q-mb-md")
         # The mode lives in the STATE, not only in the widget: this render runs
         # again whenever the step is re-entered (Back from the allowance), and a
@@ -794,7 +807,8 @@ def _render_validation_fields(state: dict[str, Any]) -> None:
             ui.label(
                 "Describe the filter in your own words — any property filter, a date window, a template, or "
                 "explicit shared ids. When you generate the task, the AI writes the read-only selector that "
-                "picks the sample, and the task is then built without reading those entities."
+                "picks the sample. The test set is independent from the entities the task changes and may be "
+                "disjoint; test entities get validation suggestions that are never applied."
             ).classes("text-caption text-grey-7")
             state["_validation_filter"] = (
                 ui.textarea(
@@ -881,11 +895,6 @@ def _wizard_validation_config(state: dict[str, Any]):
         property_name=validation_property_name(property_name),
         property_type=_validation_property_type(state, property_name),
         template_names=templates,
-        # The task POPULATION the operator chose: the selector draws the sample
-        # from the entities the task will actually process, so a custom set
-        # cannot land outside it.
-        entity_scope=str(getattr(answers, "entity_scope", "") or ""),
-        scope_filter=str(getattr(answers, "scope_filter", "") or "").strip(),
         sample_size=max(1, min(200, size)),
         selector_explanation=explanation,
         language=_wizard_default_language(answers),
@@ -923,6 +932,16 @@ def _validation_property_type(state: dict[str, Any], name: str) -> str:
         return property_type(schema, name)
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _wizard_task_scope(state: dict[str, Any]) -> TaskScopeConfig | None:
+    """The fill task's harness-owned change scope (None for non-fill goals)."""
+    if _validation_goal(state) != GOAL_FILL:
+        return None
+    answers = state.get("_guided_answers")
+    if answers is None:
+        return None
+    return task_scope_config_from_answers(answers, _wizard_default_language(answers))
 
 
 def _wizard_default_language(answers: Any) -> str:
@@ -1140,6 +1159,15 @@ def _render_generate_settings(state: dict[str, Any]) -> None:
             ui.label("Entity dates: any date").classes("text-body2 text-grey-8")
         else:
             ui.label(f"Entity dates: {scope.summary_label()} (UTC)").classes("text-body2 text-grey-8")
+        task_scope = _wizard_task_scope(state)
+        if task_scope is not None:
+            if task_scope.mode == "filter":
+                ui.label(f"Entities changed: matching {task_scope.scope_filter}").classes("text-body2 text-grey-8")
+            elif task_scope.mode == "empty":
+                ui.label(f"Entities changed: where {task_scope.target_property} is empty").classes("text-body2 text-grey-8")
+            else:
+                templates = ", ".join(task_scope.template_names) or "all templates"
+                ui.label(f"Entities changed: all entities in {templates}").classes("text-body2 text-grey-8")
         config = _wizard_validation_config(state)
         if config is None or str(getattr(config, "mode", "none")) == "none":
             ui.label("Test set: none — the task will not be scored").classes("text-body2 text-grey-8")
@@ -1163,6 +1191,7 @@ def _start_generation(
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
+    task_scope: TaskScopeConfig | None = None,
 ) -> None:
     """Register the in-flight placeholder + notification and launch generation.
 
@@ -1200,6 +1229,7 @@ def _start_generation(
             validation_config,
             entity_dates,
             script_llm,
+            task_scope=task_scope,
         ),
         name=f"generate {name}",
     )
@@ -1228,6 +1258,7 @@ def _wizard_generate(state: dict[str, Any], dialog: Any) -> None:
         validation_config=_wizard_validation_config(state),
         entity_dates=_wizard_date_scope(state),
         script_llm=script_llm,
+        task_scope=_wizard_task_scope(state),
     )
 
 
@@ -1301,6 +1332,7 @@ def _confirm_generation(
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
+    task_scope: TaskScopeConfig | None = None,
 ) -> None:
     """A plain go/no-go confirm, then launch generation.
 
@@ -1335,6 +1367,7 @@ def _confirm_generation(
         validation_config=validation_config,
         entity_dates=entity_dates,
         script_llm=script_llm,
+        task_scope=task_scope,
     )
 
 
@@ -1350,35 +1383,44 @@ async def _do_generate(
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
+    task_scope: TaskScopeConfig | None = None,
 ) -> None:
     def _on_stage(stage: str) -> None:
-        """Publish the generation stage on the run's claim.
+        """Publish the worker's live stage on the run's claim.
 
-        Called from the WORKER thread, so it touches only the thread-safe
-        claim registry: no NiceGUI client context, no outbox write. The tasks
-        table's 5s refresh (and every explicit broadcast) reads the note and
-        shows it beside the row's status.
+        Runs on the event loop (the runner's stdout reader), so it touches only
+        the thread-safe claim registry: no NiceGUI client context, no outbox
+        write. The tasks table's 5s refresh (and every explicit broadcast) reads
+        the note and shows it beside the row's status.
         """
         operation_gate.set_claim_note(instance, name, stage)
 
-    # create_and_generate does synchronous Uwazi HTTP + LLM calls; run it on a
-    # worker thread so the event loop stays free to serve the UI and websocket.
+    def _on_wait(tasks_ahead: int) -> None:
+        """Say on the row that this task is queued behind another creation."""
+        operation_gate.set_claim_note(instance, name, waiting_note(tasks_ahead))
+
+    # The generation + planning pass run in a short-lived child process (see
+    # ``run_service/task_runner``): their pages are returned when it exits, and
+    # a runaway pass cannot take the web server down. The runner keeps the same
+    # exception contract as the old in-process call.
     try:
-        await asyncio.to_thread(
-            asyncio.run,
-            create_and_generate(
-                instance,
-                name,
-                prompt,
-                user,
-                password,
-                validated_prompt,
-                budget,
-                on_stage=_on_stage,
+        await run_task_in_worker(
+            TaskRequest(
+                url=instance,
+                name=name,
+                prompt=prompt,
+                user=user,
+                password=password,
+                connect_sid=cached_login_session(instance, user, password) or "",
+                validated_prompt=validated_prompt,
+                budget=budget,
                 validation_config=validation_config,
+                task_scope=task_scope,
                 entity_dates=entity_dates,
                 script_llm=script_llm,
             ),
+            on_stage=_on_stage,
+            on_wait=_on_wait,
         )
         _broadcast_notify(
             instance,

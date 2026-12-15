@@ -55,7 +55,7 @@ class ProviderSpec:
 PROVIDERS: dict[str, ProviderSpec] = {
     "ollama": ProviderSpec(
         name="ollama",
-        default_model="deepseek-v4.1-flash:1017-cloud",
+        default_model="deepseek-v4.1-flash:1214-cloud",
         default_base_url="https://ollama.com/v1",
         api_key_env="OLLAMA_API_KEY",
         model_env="OLLAMA_MODEL",

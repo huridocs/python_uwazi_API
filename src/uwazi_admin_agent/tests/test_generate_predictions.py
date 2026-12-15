@@ -446,6 +446,62 @@ result = "ok"
 # --- subset scoping ----------------------------------------------------------
 
 
+def test_processing_scope_drops_out_of_scope_writes_before_rows_and_gate(store: SqliteSuggestionStore) -> None:
+    """A population-agnostic script's writes for entities outside the scope never become rows."""
+    script = """
+update_entities([
+    {"shared_id": "s1", "metadata": {"excerpt": "A"}},
+    {"shared_id": "s2", "metadata": {"excerpt": "B"}},
+    {"shared_id": "s3", "metadata": {"excerpt": "C"}},
+])
+result = "ok"
+"""
+    pass_row = asyncio.run(_use_case(store).run(script, "run1", _budget(), processing_scope=["s1"]))
+    rows, total = store.query("run1", SuggestionFilter())
+    assert total == 1
+    assert [(row.shared_id, row.proposed_value) for row in rows] == [("s1", "A")]
+    assert pass_row.entities_total == 1
+
+    from uwazi_admin_agent.use_cases.generate_predictions_use_case import PredictionPassError
+
+    wrong_scope = """
+update_entities([{"shared_id": "s2", "metadata": {"excerpt": "B"}}])
+result = "ok"
+"""
+    with pytest.raises(PredictionPassError) as excinfo:
+        asyncio.run(
+            _use_case(store).run(
+                wrong_scope,
+                "run2",
+                _budget(),
+                plan_kind="changes",
+                processing_scope=["s1"],
+            )
+        )
+    assert excinfo.value.refused is False
+    assert "change population" in str(excinfo.value)
+    assert "s1" in str(excinfo.value)
+    rows2, total2 = store.query("run2", SuggestionFilter())
+    assert total2 == 0 and not rows2
+    failed_pass = store.get_pass("run2")
+    assert failed_pass is not None and failed_pass.status == PredictionAttemptStatus.FAILED
+    assert "change population" in (failed_pass.error or "")
+
+
+def test_processing_scope_narrows_script_discovery_to_the_scope(store: SqliteSuggestionStore) -> None:
+    script = """
+entities = query_entities_full(mode="by_template", template_name="Case", limit=10)
+for d in entities:
+    update_entities([{"shared_id": d["shared_id"], "metadata": {"excerpt": [{"value": "scoped:" + d["title"]}]}}])
+result = str([d["shared_id"] for d in entities])
+"""
+    pass_row = asyncio.run(_use_case(store).run(script, "run1", _budget(), processing_scope=["s1"]))
+    rows, total = store.query("run1", SuggestionFilter())
+    assert total == 1
+    assert [(row.shared_id, row.proposed_value) for row in rows] == [("s1", [{"value": "scoped:One"}])]
+    assert pass_row.entities_total == 1
+
+
 def test_subset_pass_only_covers_the_selected_entities(store: SqliteSuggestionStore) -> None:
     script = """
 for d in query_entities_full(mode="by_template", template_name="Case", limit=5):

@@ -34,6 +34,7 @@ from uwazi_admin_agent.use_cases.generate_predictions_use_case import (
 from .drift import _template_id, sync_drift_baseline
 from .models import GenerateError, TableUpdateResult
 from .review import current_pass
+from .scope import processing_scope_for_run
 from .script_llm import script_llm_runtime
 from .wiring import _script_caps_budget, build_suggestion_store, read_run_script
 
@@ -107,6 +108,7 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
     )
     from .validation import hidden_property, holdout_ids
 
+    scope_ids = await processing_scope_for_run(url, run_id, user, password, runtime=runtime)
     await use_case.run(
         script,
         run_id=run_id,
@@ -118,6 +120,7 @@ async def update_table_from_uwazi(url: str, run_id: str, user: str, password: st
         hidden_property=hidden_property(url, run_id),
         entity_dates=manifest.entity_dates,
         missing_shared_ids=missing_ids,
+        processing_scope=sorted(scope_ids) if scope_ids is not None else None,
     )
     summary = use_case.last_reconciliation or ReconciliationSummary()
 

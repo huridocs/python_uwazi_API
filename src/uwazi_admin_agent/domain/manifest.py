@@ -241,6 +241,17 @@ class MigrationManifest(BaseModel):
             "``drivers.web.run_service.validation.validation_config_from_dict``."
         ),
     )
+    task_scope: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "The fill task's change-population recipe (mode, templates, target property, "
+            "custom-filter description/selector and language), stored as a PLAIN DICT so this "
+            "module keeps no import edge into ``domain.task_scope``. The harness resolves it "
+            "for production planning and refresh; see "
+            "``drivers.web.run_service.scope.task_scope_from_dict``. None = a legacy run whose "
+            "scope stays prompt-baked."
+        ),
+    )
     entity_dates: EntityDateScope | None = Field(
         default=None,
         description=(
@@ -248,6 +259,20 @@ class MigrationManifest(BaseModel):
             "Every planning pass (initial generation, retry, Sync with Uwazi) and the "
             "validation pass enforce it, so the task keeps processing the same entity "
             "population after a generation failure or a table refresh. None = any date."
+        ),
+    )
+    prompt_thread_id: str | None = Field(
+        default=None,
+        description=(
+            "The durable prompt conversation linked to this run (feedback.db). None for "
+            "legacy manifests or tasks whose prompt chat was never opened."
+        ),
+    )
+    prompt_version_id: int | None = Field(
+        default=None,
+        description=(
+            "The prompt version whose validated_prompt this run currently reflects "
+            "(feedback.db). None when no structured prompt version was created yet."
         ),
     )
 

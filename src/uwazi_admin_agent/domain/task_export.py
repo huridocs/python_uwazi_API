@@ -1,12 +1,12 @@
-"""Task export: the runs table as CSV, prompts included (pure).
+"""Task export: portable task definitions as CSV (pure).
 
-The operator needs the prompts outside the app — to review them in a
-spreadsheet, to diff two generations, or to hand a task's wording to someone
-else. The table itself shows only the run name and its counters, so this module
-turns the same rows into a CSV with the full prompt and the validated prompt
-alongside the counts.
+The file carries only what is needed to recreate a task from the wizard:
+identity, prompts, entity scope, test-set recipe, entity-date window, AI
+allowance, and review feedback. Runtime state (status, counters, execution
+dates, errors) is deliberately excluded, and the custom script-LLM provider
+(``script_llm``) is excluded too — its key never leaves the instance.
 
-Pure: no I/O, no NiceGUI. The runner service reads the manifests and passes the
+Pure: no I/O, no NiceGUI. The run service reads the manifests and passes the
 rows in; the web driver only offers the bytes to the browser.
 """
 
@@ -14,41 +14,44 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from typing import Any, Iterable
 
-# Header order is the operator's reading order: identity, state, counts, then
-# the prompts (which are long and belong last), then the error.
+# Identity and prompts first, then the wizard-owned task definition, then the
+# review feedback collected for the task.
 EXPORT_COLUMNS: tuple[str, ...] = (
     "run_id",
-    "status",
-    "created_at",
-    "last_executed_at",
-    "modified",
-    "deleted",
-    "created",
-    "rewired",
     "prompt",
     "validated_prompt",
-    "error",
+    "task_scope",
+    "validation_config",
+    "entity_dates",
+    "llm_budget",
+    "feedback",
 )
 
 
 def _cell(value: Any) -> str:
-    """One CSV cell as text (``None`` -> empty, datetimes -> ISO)."""
+    """One CSV cell as text (``None`` -> empty, models/lists -> JSON)."""
     if value is None:
         return ""
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        value = dump(mode="json")
     if hasattr(value, "isoformat"):
         return str(value.isoformat())
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     return str(value)
 
 
 def tasks_csv(rows: Iterable[dict[str, Any]]) -> str:
-    """Render task rows as CSV text, prompts included (pure).
+    """Render task-definition rows as CSV text (pure).
 
     ``rows`` entries use the export column names. A missing key becomes an
-    empty cell, so a run without a ``validated_prompt`` (never validated) does
-    not shift the columns. ``QUOTE_ALL`` keeps a multi-line prompt inside one
-    cell for every spreadsheet importer.
+    empty cell, so an absent optional setting does not shift the columns.
+    ``QUOTE_ALL`` keeps a multi-line prompt or JSON document inside one cell
+    for every spreadsheet importer.
     """
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=list(EXPORT_COLUMNS), extrasaction="ignore", quoting=csv.QUOTE_ALL)

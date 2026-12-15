@@ -18,7 +18,8 @@ from typing import Any
 from loguru import logger
 
 from uwazi_admin_agent.adapters.validation_store import ValidationStore
-from uwazi_admin_agent.domain.entity_dates import EntityDateScope
+from uwazi_admin_agent.domain.instance_paths import InstancePaths
+from uwazi_admin_agent.domain.run_name import validate_run_name
 from uwazi_admin_agent.domain.suggestion import SuggestionFilter
 from uwazi_admin_agent.domain.suggestion_scoring import value_in_language
 from uwazi_admin_agent.domain.validation import (
@@ -29,6 +30,7 @@ from uwazi_admin_agent.domain.validation import (
     validation_state,
 )
 from uwazi_admin_agent.drivers.runtime import build_backup_store, build_runtime
+from uwazi_admin_agent.ports.backup_store_port import BackupStorePort
 from uwazi_admin_agent.use_cases.evaluate_validation_use_case import ValidationEvaluationUseCase
 from uwazi_admin_agent.use_cases.generate_validation_selector_use_case import (
     GenerateValidationSelectorUseCase,
@@ -83,7 +85,6 @@ async def build_validation_set(
     config: ValidationConfig,
     user: str,
     password: str,
-    entity_dates: EntityDateScope | None = None,
 ) -> ValidationSet | None:
     """Resolve and persist the run's validation set (None when nothing judgeable).
 
@@ -111,9 +112,6 @@ async def build_validation_set(
             sample_size=max(1, int(config.sample_size)),
             language=config.language,
             property_type=config.property_type,
-            entity_scope=config.entity_scope,
-            scope_filter=config.scope_filter,
-            entity_dates=entity_dates,
         )
         config = config.model_copy(update={"selector_code": selector.python_code})
         logger.info(
@@ -126,7 +124,6 @@ async def build_validation_set(
         run_id,
         config,
         now=datetime.now(timezone.utc),
-        entity_dates=entity_dates,
     )
     if validation is None:
         return None
@@ -174,8 +171,6 @@ async def evaluate_run(url: str, run_id: str, user: str, password: str) -> Valid
         llm_cache=runtime.file_cache,
         llm_budget=_run_budget(url, run_id),
         template_labels=runtime.template_labels,
-        # The scored population is the task's population: keep its date scope.
-        entity_dates=manifest.entity_dates,
     )
     score = await use_case.evaluate(
         script,
@@ -397,7 +392,13 @@ def validation_config_from_dict(data: Any) -> ValidationConfig | None:
         return None
 
 
-def run_validation_config(url: str, run_id: str) -> ValidationConfig | None:
+def run_validation_config(
+    url: str,
+    run_id: str,
+    *,
+    paths: InstancePaths | None = None,
+    backup_store: BackupStorePort | None = None,
+) -> ValidationConfig | None:
     """The test-set recipe a run was CREATED with (pure-ish; on-disk reads only).
 
     The FROZEN SET wins when there is one: it is the truth about what the run
@@ -406,16 +407,59 @@ def run_validation_config(url: str, run_id: str) -> ValidationConfig | None:
     case a retry needs, because a run whose set could not be built still knows
     what the operator asked for.
     """
-    store = validation_store(url, run_id)
+    store = validation_store(url, run_id) if paths is None else ValidationStore(paths.runs_path / run_id)
     from_set = validation_config_from_set(store.load_set())
     if from_set is not None:
         return from_set
     try:
-        manifest = build_backup_store(url).load_manifest(run_id)
+        manifest = (backup_store or build_backup_store(url)).load_manifest(validate_run_name(run_id))
     except Exception as exc:  # noqa: BLE001 — a missing manifest has no recipe
         logger.warning("could not read the manifest of {} for its test-set recipe: {}", run_id, exc)
         return None
     return validation_config_from_dict(manifest.validation_config)
+
+
+def update_validation_config_text(
+    url: str,
+    run_id: str,
+    text: str,
+    *,
+    paths: InstancePaths | None = None,
+    backup_store: BackupStorePort | None = None,
+) -> ValidationConfig:
+    """Persist edited operator text used to pick this task's test set.
+
+    Only a custom test set has an editable text. The compiled selector and the
+    shared ids are dropped from the manifest recipe so the next prepare/retry
+    re-authors and re-samples from the new text. A frozen ``validation.yaml``
+    keeps its members (the running score stays comparable) and records the new
+    explanation. The manifest recipe is what export/copy carry.
+    """
+    run_id = validate_run_name(run_id)
+    store = backup_store or build_backup_store(url)
+    manifest = store.load_manifest(run_id)
+    set_store = validation_store(url, run_id) if paths is None else ValidationStore(paths.runs_path / run_id)
+    frozen = set_store.load_set()
+    config = validation_config_from_dict(manifest.validation_config) or validation_config_from_set(frozen)
+    if config is None:
+        raise ValueError("This task has no test-set recipe recorded.")
+    if config.mode != "custom":
+        raise ValueError("Only a custom test set has editable text.")
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise ValueError("The test-set text cannot be empty.")
+    updated = config.model_copy(
+        update={
+            "selector_explanation": cleaned,
+            "selector_code": "",
+            "shared_ids": [],
+        }
+    )
+    manifest.validation_config = validation_config_to_dict(updated)
+    store.save_manifest(run_id, manifest)
+    if frozen is not None:
+        set_store.save_set(frozen.model_copy(update={"selector_explanation": cleaned}))
+    return updated
 
 
 def _validation_filter(shared_id: str) -> SuggestionFilter:
@@ -436,6 +480,7 @@ __all__ = [
     "run_validation_config",
     "validation_config_from_dict",
     "validation_config_from_set",
+    "update_validation_config_text",
     "validation_config_to_dict",
     "validation_store",
     "validation_summary",

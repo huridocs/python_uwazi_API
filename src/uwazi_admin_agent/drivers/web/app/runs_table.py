@@ -19,12 +19,14 @@ from uwazi_admin_agent.drivers.web import review_page as _review_page_module  # 
 from uwazi_admin_agent.drivers.web import task_page as _task_page_module  # noqa: F401
 from uwazi_admin_agent.drivers.web.instances import page_link
 from uwazi_admin_agent.drivers.web.run_service import (
+    copy_task,
     create_not_planned_tasks,
     current_pass,
     delete_run,
     export_tasks_csv,
     get_run,
     list_runs,
+    run_task_scope,
     run_validation_config,
 )
 from uwazi_admin_agent.drivers.web.session import (
@@ -200,18 +202,21 @@ def _build_row_menu() -> None:
             plan_item = ui.menu_item("Prepare task (AI)", lambda: _row_menu_action(_rowmenu_plan))
             retry_item = ui.menu_item("Retry generation", lambda: _row_menu_action(_rowmenu_retry))
             errors_item = ui.menu_item("Error details", lambda: _row_menu_action(_error_dialog))
+            copy_item = ui.menu_item("Copy task", lambda: _row_menu_action(_rowmenu_copy))
             ui.separator()
             ui.menu_item("Rename", lambda: _row_menu_action(_rename_dialog))
             ui.menu_item("Delete", lambda: _row_menu_action(_delete_dialog)).classes("text-negative")
     plan_item.set_visibility(False)
     retry_item.set_visibility(False)
     errors_item.set_visibility(False)
+    copy_item.set_visibility(False)
     context.client._row_menu = menu  # noqa: SLF001 — per-client handle
     context.client._row_menu_anchor = anchor  # noqa: SLF001
     context.client._row_menu_review = review_item  # noqa: SLF001
     context.client._row_menu_plan = plan_item  # noqa: SLF001
     context.client._row_menu_retry = retry_item  # noqa: SLF001
     context.client._row_menu_errors = errors_item  # noqa: SLF001
+    context.client._row_menu_copy = copy_item  # noqa: SLF001
 
 
 def _row_menu_action(action: Any) -> None:
@@ -229,6 +234,20 @@ def _rowmenu_review(run_id: str) -> None:
 def _rowmenu_plan(run_id: str) -> None:
     """Open the plan confirmation for a prompt-only imported task."""
     _plan_task_dialog(run_id)
+
+
+def _rowmenu_copy(run_id: str) -> None:
+    """Duplicate the task definition under a fresh drafted name."""
+    instance = page_instance_url()
+    if _session_ended(instance):
+        return
+    try:
+        new_name = copy_task(instance, run_id, session_user())
+    except Exception as exc:  # noqa: BLE001 — surface the failure, keep the table consistent
+        ui.notify(f"Copy failed: {exc}", type="negative", multi_line=True)
+        return
+    ui.notify(f"Copied task to “{new_name}”", type="positive")
+    _broadcast_rows(instance)
 
 
 def _rowmenu_retry(run_id: str) -> None:
@@ -256,10 +275,12 @@ def _rowmenu_retry(run_id: str) -> None:
         pass_row = current_pass(instance, run_id)
         retry_budget = pass_row.budget if pass_row is not None else detail.llm_budget
         retry_validation = run_validation_config(instance, run_id)
+        retry_task_scope = run_task_scope(instance, run_id)
     except Exception as exc:  # noqa: BLE001 — a settings read must not block a retry
         logger.warning("could not read the settings of {} for its retry: {}", run_id, exc)
         retry_budget = detail.llm_budget
         retry_validation = None
+        retry_task_scope = None
     try:
         delete_run(instance, run_id)
     except Exception:
@@ -283,6 +304,7 @@ def _rowmenu_retry(run_id: str) -> None:
         validation_config=retry_validation,
         script_llm=detail.script_llm,
         entity_dates=detail.entity_dates,
+        task_scope=retry_task_scope,
     )
 
 
@@ -370,8 +392,9 @@ def _export_tasks_csv() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl uw-dialog"):
             modal_header(dialog, "Export tasks")
             ui.label(
-                "Choose the tasks to include. The CSV carries each task's prompt and validated prompt; "
-                "status, counters and dates travel with it but are ignored on import."
+                "Choose the tasks to include. The CSV carries each task definition: prompts, entities set, "
+                "test-set recipe, entity dates, AI allowance and feedback. Custom LLM provider details and "
+                "runtime status/counters are not exported."
             ).classes("text-body2 text-grey-7")
             table = (
                 ui.table(
@@ -437,7 +460,8 @@ def _import_tasks_csv() -> None:
             ui.label(
                 "Tasks are imported as “Drafted”. No AI runs and nothing is written to Uwazi during import. "
                 "Use “Prepare task” on a row to generate its script and review table. "
-                "Status, counters and dates are ignored: the prompts are what is portable."
+                "The file must be a CSV exported by this app: prompts, entities set, test-set recipe, entity "
+                "dates, AI allowance and feedback travel; custom LLM provider details do not."
             ).classes("text-body2 text-grey-7")
             ui.upload(
                 on_upload=lambda event: _handle_tasks_upload(event, dialog, instance, tasks_area, actions_area),
@@ -651,8 +675,10 @@ def _start_task_planning(detail: Any, remarks: str = "") -> None:
         return
     try:
         validation_config = run_validation_config(instance, detail.run_id)
+        task_scope = run_task_scope(instance, detail.run_id)
     except Exception:  # noqa: BLE001 — an unreadable optional recipe must not block planning
         validation_config = None
+        task_scope = None
     validated_prompt = detail.validated_prompt
     if (remarks or "").strip():
         validated_prompt = append_operator_note(
@@ -672,6 +698,7 @@ def _start_task_planning(detail: Any, remarks: str = "") -> None:
         validation_config=validation_config,
         entity_dates=detail.entity_dates,
         script_llm=detail.script_llm,
+        task_scope=task_scope,
     )
 
 
@@ -818,17 +845,20 @@ def _on_rowmenu(e: Any) -> None:
     show_plan = False
     show_retry = False
     show_errors = False
+    show_copy = False
     try:
         detail = get_run(page_instance_url(), run_id)
         show_plan = detail.status is RunStatus.NOT_PLANNED
         show_retry = detail.status is RunStatus.GENERATION_FAILED
         show_errors = bool(detail.error)
+        show_copy = True
     except Exception:  # noqa: BLE001 — a missing run just hides the conditional items
         pass
     context.client._row_menu_review.set_visibility(not show_plan)  # noqa: SLF001
     context.client._row_menu_plan.set_visibility(show_plan)  # noqa: SLF001
     context.client._row_menu_retry.set_visibility(show_retry)  # noqa: SLF001
     context.client._row_menu_errors.set_visibility(show_errors)  # noqa: SLF001
+    context.client._row_menu_copy.set_visibility(show_copy)  # noqa: SLF001
 
     anchor = context.client._row_menu_anchor  # noqa: SLF001
     client_x = int(click.get("clientX", 0) or 0)

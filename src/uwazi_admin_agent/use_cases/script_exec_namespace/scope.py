@@ -323,25 +323,35 @@ def validation_evaluation_reads(
     """
     if not held_ids:
         return
-    targets = set(target_templates) or None
+    targets = {str(name).strip().casefold() for name in target_templates if str(name).strip()} or None
     base_query = namespace["query_entities"]
     base_full = namespace["query_entities_full"]
 
     def _is_target_template(template_name: str | None) -> bool:
-        return targets is None or (template_name or "") in targets
+        return targets is None or str(template_name or "").strip().casefold() in targets
+
+    sample_cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     def _sample_entities(template_name: str | None, language: str) -> list[dict[str, Any]]:
-        """The frozen sample's own dicts, fetched by id (empty when unreadable)."""
+        """The frozen sample's own dicts, fetched by id ONCE per template/language."""
+        key = (template_name or "", language)
+        cached = sample_cache.get(key)
+        if cached is not None:
+            return cached
         fetched = base_query(mode="by_ids", language=language, limit=len(held_ids), shared_ids=sorted(held_ids))
         if not isinstance(fetched, list):
+            sample_cache[key] = []
             return []
         if not template_name:
-            return [entity for entity in fetched if isinstance(entity, dict)]
-        return [
-            entity
-            for entity in fetched
-            if isinstance(entity, dict) and str(entity.get("template_name") or "") in ("", template_name)
-        ]
+            sample = [entity for entity in fetched if isinstance(entity, dict)]
+        else:
+            sample = [
+                entity
+                for entity in fetched
+                if isinstance(entity, dict) and str(entity.get("template_name") or "") in ("", template_name)
+            ]
+        sample_cache[key] = sample
+        return sample
 
     def query_entities(
         mode: str,

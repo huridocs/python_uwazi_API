@@ -66,3 +66,29 @@ def test_watchdog_injects_the_abort_into_the_target_thread() -> None:
     worker.join(timeout=5)
     watchdog.stop()
     assert seen == ["aborted"]
+
+
+def test_growth_budget_is_relative_to_the_worker_baseline() -> None:
+    from uwazi_admin_agent.use_cases.pass_memory import (
+        configure_pass_memory_budget,
+        pass_memory_limit_mb,
+        reset_pass_memory_budget,
+    )
+
+    try:
+        configure_pass_memory_budget(baseline_mb=100, growth_mb=50)
+        assert pass_memory_limit_mb() == min(100 + 50, 2048)
+        # A huge growth allowance still cannot exceed the absolute host ceiling.
+        configure_pass_memory_budget(baseline_mb=100, growth_mb=100_000)
+        assert pass_memory_limit_mb() == 2048
+        # 0 disables only the growth bound; the absolute ceiling still applies.
+        configure_pass_memory_budget(baseline_mb=100, growth_mb=0)
+        assert pass_memory_limit_mb() == 2048
+    finally:
+        reset_pass_memory_budget()
+
+
+def test_the_injected_abort_always_carries_an_explanation() -> None:
+    message = str(PassMemoryExceeded())
+    assert "memory ceiling" in message
+    assert "rows recorded so far were kept" in message

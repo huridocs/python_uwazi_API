@@ -6,13 +6,16 @@ no Uwazi credentials. The AI/planning path is not exercised here.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from uwazi_admin_agent.adapters.backup_store_adapter import FilesystemBackupStore
+from uwazi_admin_agent.adapters.sqlite_feedback_store import SqliteFeedbackStore
 from uwazi_admin_agent.domain.instance_paths import InstancePaths, instance_paths
 from uwazi_admin_agent.domain.manifest import RunStatus
+from uwazi_admin_agent.domain.prompt_feedback import FeedbackEntry, FeedbackStatus
 from uwazi_admin_agent.domain.task_import import ImportedTask
 from uwazi_admin_agent.drivers.web.run_service.imports import create_not_planned_tasks
 
@@ -65,3 +68,56 @@ def test_import_refuses_an_existing_run_instead_of_overwriting_it(tmp_path) -> N
         create_not_planned_tasks(URL, [("taken", task)], paths=paths, store=store)
 
     assert store.load_manifest("taken").prompt == "first prompt"
+
+
+def test_import_persists_feedback_without_local_suggestion_link(tmp_path) -> None:
+    paths = _paths(tmp_path)
+    store = FilesystemBackupStore(paths.runs_path)
+    feedback = SqliteFeedbackStore(paths.feedback_db)
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    entry = FeedbackEntry(
+        run_id="source",
+        suggestion_id=5,
+        shared_id="entity-1",
+        entity_title="Entity",
+        current_value="old",
+        proposed_value="new",
+        reason="wrong",
+        created_by="alice",
+        task_prompt="do the thing",
+        created_at=now,
+        updated_at=now,
+        status=FeedbackStatus.APPLIED,
+        prompt_thread_id="thread-x",
+        prompt_turn_id=2,
+        prompt_version_id=3,
+    )
+    try:
+        created = create_not_planned_tasks(
+            URL,
+            [
+                ("with-feedback", ImportedTask("with-feedback", "do the thing", "do the thing, clarified", (entry,))),
+                ("no-feedback", ImportedTask("no-feedback", "plain prompt")),
+            ],
+            created_by="importer",
+            paths=paths,
+            store=store,
+            feedback_store=feedback,
+        )
+
+        assert created == ("with-feedback", "no-feedback")
+        rows = feedback.list_feedback("with-feedback")
+        assert len(rows) == 1
+        imported = rows[0]
+        assert imported.created_by == "alice"
+        assert imported.reason == "wrong"
+        assert imported.status is FeedbackStatus.APPLIED
+        assert imported.task_prompt == "do the thing"
+        assert imported.created_at == now
+        assert imported.suggestion_id is None
+        assert imported.prompt_thread_id is None
+        assert imported.prompt_turn_id is None
+        assert imported.prompt_version_id is None
+        assert feedback.list_feedback("no-feedback") == []
+    finally:
+        feedback.close()

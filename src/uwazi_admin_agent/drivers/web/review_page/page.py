@@ -61,6 +61,7 @@ from .core import (
     _update_table_now,
 )
 from .entity_window import _merged_labels, _merged_types, _template_labels, _template_types
+from .task_settings_dialogs import entities_set_dialog, test_set_dialog
 
 _REVIEW_CSS = """
 body { background:var(--uw-parchment); font-family:var(--uw-font-sans); color:var(--uw-ink); overflow-x:hidden; }
@@ -169,6 +170,7 @@ body { background:var(--uw-parchment); font-family:var(--uw-font-sans); color:va
 .status-neutral { background:var(--uw-vellum); color:var(--uw-ink-tertiary); }
 .status-progress { width:120px; }
 .actions-cell { gap:6px; }
+.feedback-mark { flex:0 0 auto; }
 .apply-btn { border-radius:6px; font-weight:600; font-size:12px; padding:3px 12px; }
 .row-actions { visibility:hidden; }
 tr:hover .row-actions { visibility:visible; }
@@ -457,6 +459,8 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
                     on_table_changed=lambda: _refresh_all(state),
                 ),
             )
+            _menu_item("filter_list", "Show entities set", lambda: entities_set_dialog(run_id))
+            _menu_item("science", "Show test set", lambda: test_set_dialog(run_id))
             if has_script:
                 _menu_item("code", "Show script", lambda: script_dialog(run_id))
             ui.separator()

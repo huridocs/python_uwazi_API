@@ -20,7 +20,7 @@ The rules are enforced here, once:
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from uwazi_admin_agent.configuration import DUMMY_LANGUAGE
 from uwazi_admin_agent.domain.context_highlight import (
@@ -28,6 +28,7 @@ from uwazi_admin_agent.domain.context_highlight import (
     suggestion_context_note,
 )
 from uwazi_admin_agent.domain.metadata_diff import render_property_value
+from uwazi_admin_agent.domain.prompt_feedback import FeedbackEntry, feedback_mark_tooltip
 from uwazi_admin_agent.domain.relationship_values import (
     RELATIONSHIP_TYPE,
     SELECT_TYPE,
@@ -448,6 +449,7 @@ def suboperation_row(
     labels: dict[str, str] | None = None,
     types: dict[str, str] | None = None,
     titles: dict[str, str] | None = None,
+    feedback_mark: FeedbackEntry | None = None,
 ) -> dict[str, Any]:
     """One suboperation's table payload (pure). Colors are resolved here, not in Vue.
 
@@ -613,6 +615,8 @@ def suboperation_row(
         "is_info": sub.op == INFO_OP,
         "is_display_only": sub.op in DISPLAY_ONLY_OPS,
         "structural": False,
+        "feedback_marked": feedback_mark is not None,
+        "feedback_tooltip": feedback_mark_tooltip([feedback_mark.created_by]) if feedback_mark is not None else "",
         # Multiselect value-level decisions ([] for every other row, so
         # existing payload consumers are unaffected).
         "values": decisions,
@@ -688,6 +692,8 @@ def _structural_row(
         "property_name": None,
         "is_info": False,
         "structural": True,
+        "feedback_marked": False,
+        "feedback_tooltip": "",
     }
 
 
@@ -1070,6 +1076,7 @@ def operation_row(
     labels: dict[str, str] | None = None,
     types: dict[str, str] | None = None,
     titles: dict[str, str] | None = None,
+    feedback_marks: Mapping[int, FeedbackEntry] | None = None,
 ) -> dict[str, Any]:
     """One operation's table payload, with its suboperations (pure).
 
@@ -1086,6 +1093,10 @@ def operation_row(
     Uwazi link) but read their values from the suboperations.
     """
     checked = set(checked_ids)
+    marks = feedback_marks or {}
+    feedback_entries = [marks[sub.id] for sub in item.subs if sub.id is not None and sub.id in marks]
+    feedback_marked = bool(feedback_entries)
+    feedback_tooltip = feedback_mark_tooltip(entry.created_by for entry in feedback_entries) if feedback_entries else ""
     is_info = bool(item.ops) and all(op == INFO_OP for op in item.ops)
     # A holdout operation is evidence whatever op its rows record: an `update`
     # the evaluation pass produced is still NOT work, so it must render without
@@ -1115,6 +1126,7 @@ def operation_row(
                 labels=labels,
                 types=types,
                 titles=titles,
+                feedback_mark=marks.get(sub.id) if sub.id is not None else None,
             ),
         )
         for sub in submodels
@@ -1183,6 +1195,8 @@ def operation_row(
             "is_info": True,
             "is_display_only": True,
             "has_subs": bool(subs),
+            "feedback_marked": False,
+            "feedback_tooltip": "",
         }
     if is_display_only:
         # Matched/skipped: real entities, read-only results. The title, sharedId
@@ -1248,6 +1262,8 @@ def operation_row(
             "is_info": False,
             "is_display_only": True,
             "has_subs": True,
+            "feedback_marked": feedback_marked,
+            "feedback_tooltip": feedback_tooltip,
         }
     return {
         "row_key": item.shared_id,
@@ -1301,6 +1317,8 @@ def operation_row(
         "is_info": False,
         "is_display_only": False,
         "has_subs": True,
+        "feedback_marked": feedback_marked,
+        "feedback_tooltip": feedback_tooltip,
     }
 
 

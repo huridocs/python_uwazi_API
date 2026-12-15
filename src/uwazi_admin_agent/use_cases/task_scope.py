@@ -1,0 +1,221 @@
+"""Resolve a fill task's change population (the entities the task changes).
+
+The change scope is owned by the harness, not baked into the generation prompt:
+a fill task's script is generated population-agnostically and the harness drives
+which entities it actually processes (production planning) and which entities
+it scores (the holdout test set). The two populations are independent — the
+change scope is resolved here from the wizard's ``all``/``empty``/``filter``
+answer plus the manifest's Date-created window, and the validation set is
+resolved separately by :mod:`uwazi_admin_agent.use_cases.validation_sampling`.
+
+- ``all`` — every entity of the configured templates (or every template when
+  none was chosen), inside the run's date window.
+- ``empty`` — entities where the target property is blank in the task language
+  (the "only entities where the target property is currently empty" scope),
+  inside the run's date window.
+- ``filter`` — entities selected by the LLM-authored read-only selector for
+  the operator's condition, kept only when their template is one of the
+  configured templates and their creation date matches the run's window.
+
+Order is preserved (the instance's discovery order for ``all``/``empty``, the
+selector's order for ``filter``) and ids are deduplicated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from loguru import logger
+
+from uwazi_admin_agent.configuration import MAX_ENTITIES_PER_SEARCH
+from uwazi_admin_agent.domain.entity_dates import EntityDateScope
+from uwazi_admin_agent.domain.suggestion_scoring import value_in_language
+from uwazi_admin_agent.domain.task_scope import (
+    TASK_SCOPE_ALL,
+    TASK_SCOPE_EMPTY,
+    TASK_SCOPE_FILTER,
+    TaskScopeConfig,
+    canonicalize_template_names,
+)
+from uwazi_admin_agent.domain.validation_selector import (
+    selector_entity_dicts,
+    selector_shared_ids,
+)
+from uwazi_admin_agent.use_cases.script_exec_namespace import (
+    build_validation_selector_namespace,
+    run_script_sync,
+)
+from uwazi_agent.ports.entity_api_port import EntityApiPort
+
+
+def _shared_id(entity: Any) -> str:
+    """One entity's shared id, whichever shape it carries (pure)."""
+    if isinstance(entity, dict):
+        return str(entity.get("shared_id") or entity.get("sharedId") or "").strip()
+    return str(getattr(entity, "shared_id", "") or "").strip()
+
+
+def _template_name(entity: Any) -> str:
+    """One entity's template name, whichever shape it carries (pure)."""
+    if isinstance(entity, dict):
+        return str(entity.get("template_name") or entity.get("template") or "").strip()
+    return str(getattr(entity, "template_name", "") or "").strip()
+
+
+def _creation_date(entity: Any) -> Any:
+    """One entity's creation date, whichever shape it carries (pure)."""
+    if isinstance(entity, dict):
+        return entity.get("creation_date", entity.get("creationDate"))
+    return getattr(entity, "creation_date", None)
+
+
+def _matches_dates(entity: Any, entity_dates: EntityDateScope | None) -> bool:
+    """Whether one entity was created inside the run's date window (pure)."""
+    if entity_dates is None:
+        return True
+    return entity_dates.matches(_creation_date(entity))
+
+
+def _is_blank(value: Any) -> bool:
+    """Whether a property value is empty/whitespace/empty-container (pure)."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, dict)):
+        return not value
+    return False
+
+
+def _run_selector(entity_api: EntityApiPort, code: str) -> Any:
+    """Execute a task-scope selector on its own event loop (worker thread)."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        namespace = build_validation_selector_namespace(entity_api, loop)
+        _result, error = run_script_sync(code, namespace)
+    finally:
+        loop.close()
+    if error is not None:
+        raise ValueError(f"the task scope selector failed: {error.strip().splitlines()[0]}")
+    return namespace.get("result")
+
+
+def _full_template_entities(entity_api: EntityApiPort, template_name: str, language: str) -> list[dict[str, Any]]:
+    """Read every entity of one template as full dicts through the selector namespace."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        namespace = build_validation_selector_namespace(entity_api, loop)
+        result = namespace["query_entities_full"](
+            mode="by_template",
+            template_name=template_name,
+            language=language,
+            limit=MAX_ENTITIES_PER_SEARCH,
+        )
+    finally:
+        loop.close()
+    if isinstance(result, str):
+        raise ValueError(f"the task scope selector failed: {result.strip().splitlines()[0]}")
+    if not isinstance(result, list):
+        return []
+    return [entity for entity in result if isinstance(entity, dict)]
+
+
+async def _fetch_by_ids(entity_api: EntityApiPort, shared_ids: list[str], language: str) -> list[Any]:
+    """Fetch the selector's named ids; a failed lookup drops the missing ids only."""
+    if not shared_ids:
+        return []
+    try:
+        fetched = await entity_api.get_entities_by_shared_ids(list(shared_ids), language, limit=len(shared_ids))
+    except Exception as exc:  # noqa: BLE001 — an unreadable id is dropped, not fatal
+        logger.warning("task scope: could not read the selected entities: {}", exc)
+        return []
+    return list(fetched)
+
+
+async def resolve_task_scope(
+    entity_api: EntityApiPort,
+    config: TaskScopeConfig,
+    *,
+    all_template_names: list[str] | None = None,
+    entity_dates: EntityDateScope | None = None,
+) -> list[str]:
+    """Resolve the sharedIds a fill task's change population covers (in order)."""
+    available = [str(name).strip() for name in (all_template_names or []) if str(name).strip()]
+    templates = [str(name).strip() for name in config.template_names if str(name).strip()]
+    if not templates:
+        templates = available
+    elif available:
+        templates = canonicalize_template_names(templates, available)
+    if not templates:
+        raise ValueError("task scope has no template")
+    allowed_templates = {template.casefold() for template in templates}
+
+    if config.mode == TASK_SCOPE_ALL:
+        ids: list[str] = []
+        seen: set[str] = set()
+        for template in templates:
+            result = await entity_api.get_entities_by_template(template, config.language, limit=MAX_ENTITIES_PER_SEARCH)
+            entities = list(getattr(result, "_all_entities", None) or []) or list(getattr(result, "examples", None) or [])
+            for entity in entities:
+                shared_id = _shared_id(entity)
+                if not shared_id or shared_id in seen:
+                    continue
+                if not _matches_dates(entity, entity_dates):
+                    continue
+                seen.add(shared_id)
+                ids.append(shared_id)
+        return ids
+
+    if config.mode == TASK_SCOPE_EMPTY:
+        property_name = config.target_property.strip()
+        if not property_name:
+            raise ValueError("empty task scope needs a target property")
+        ids = []
+        seen = set()
+        for template in templates:
+            entities = await asyncio.to_thread(_full_template_entities, entity_api, template, config.language)
+            for entity in entities:
+                shared_id = _shared_id(entity)
+                if not shared_id or shared_id in seen:
+                    continue
+                metadata = entity.get("metadata") if isinstance(entity.get("metadata"), dict) else {}
+                value = value_in_language(metadata.get(property_name), config.language)
+                if not _is_blank(value):
+                    continue
+                if not _matches_dates(entity, entity_dates):
+                    continue
+                seen.add(shared_id)
+                ids.append(shared_id)
+        return ids
+
+    if config.mode == TASK_SCOPE_FILTER:
+        code = config.selector_code.strip()
+        if not code:
+            raise ValueError("filter task scope has no selector code")
+        raw = await asyncio.to_thread(_run_selector, entity_api, code)
+        selected = selector_shared_ids(raw)
+        by_id: dict[str, Any] = dict(selector_entity_dicts(raw))
+        missing = [shared_id for shared_id in selected if shared_id not in by_id]
+        for entity in await _fetch_by_ids(entity_api, missing, config.language):
+            shared_id = _shared_id(entity)
+            if shared_id:
+                by_id.setdefault(shared_id, entity)
+        ids = []
+        for shared_id in selected:
+            entity = by_id.get(shared_id)
+            if entity is None:
+                continue
+            if _template_name(entity).casefold() not in allowed_templates:
+                continue
+            if not _matches_dates(entity, entity_dates):
+                continue
+            ids.append(shared_id)
+        return ids
+
+    raise ValueError(f"unknown task scope mode: {config.mode!r}")
+
+
+__all__ = ["resolve_task_scope"]

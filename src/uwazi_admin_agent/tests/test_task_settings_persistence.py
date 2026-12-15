@@ -12,11 +12,16 @@ from datetime import datetime, timezone
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmPrice
 from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus
 from uwazi_admin_agent.domain.script_llm import OPENCODE_GO, ScriptLlmConfig
+from uwazi_admin_agent.domain.task_scope import TaskScopeConfig
 from uwazi_admin_agent.domain.validation import (
     VALIDATION_CUSTOM,
     ValidationConfig,
     ValidationSet,
     label_key,
+)
+from uwazi_admin_agent.drivers.web.run_service.scope import (
+    task_scope_from_dict,
+    task_scope_to_dict,
 )
 from uwazi_admin_agent.drivers.web.run_service.validation import (
     validation_config_from_dict,
@@ -33,8 +38,6 @@ def _config() -> ValidationConfig:
         property_name="states",
         property_type="relationship",
         template_names=["Recommendation"],
-        entity_scope="filter",
-        scope_filter="court is Kigali",
         sample_size=12,
         selector_code="result = ['rec-1']",
         selector_explanation="the 2024 recommendations",
@@ -131,3 +134,33 @@ def test_a_broken_recipe_reads_as_no_recipe() -> None:
     assert validation_config_from_dict({}) is None
     assert validation_config_from_dict({"unknown_field": 1}) is None
     assert validation_config_from_dict("not a dict") is None
+
+
+def test_a_task_scope_round_trips_through_the_manifest() -> None:
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["Recommendation"],
+        target_property="states",
+        property_type="relationship",
+        scope_filter="court is Kigali",
+        selector_code="result = ['rec-1']",
+        selector_explanation="court is Kigali",
+        language="en",
+    )
+    manifest = MigrationManifest(
+        run_id="run-4",
+        created_at=NOW,
+        prompt="p",
+        script="",
+        status=RunStatus.PLANNED,
+        task_scope=task_scope_to_dict(config),
+    )
+
+    restored = task_scope_from_dict(manifest.task_scope)
+
+    assert restored == config
+    assert manifest.task_scope is not None and manifest.task_scope["selector_code"] == "result = ['rec-1']"
+    assert task_scope_from_dict(None) is None
+    assert task_scope_from_dict({}) is None
+    assert task_scope_from_dict({"unknown_field": 1}) is None
+    assert task_scope_from_dict("not a dict") is None

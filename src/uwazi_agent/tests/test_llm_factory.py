@@ -21,7 +21,7 @@ def test_defaults_to_ollama() -> None:
     llm = build_llm(env={"OLLAMA_API_KEY": "test-key"})
 
     assert isinstance(llm, OllamaAdapter)
-    assert llm.model_name == "deepseek-v4.1-flash:1017-cloud"
+    assert llm.model_name == "deepseek-v4.1-flash:1214-cloud"
     assert llm.base_url == "https://ollama.com/v1"
     assert llm.api_key == "test-key"
 

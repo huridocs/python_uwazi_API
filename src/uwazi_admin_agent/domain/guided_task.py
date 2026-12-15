@@ -19,6 +19,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from uwazi_admin_agent.domain.task_scope import TaskScopeConfig
+
 # --- Question vocabularies -------------------------------------------------
 
 GOAL_FILL = "fill"
@@ -394,6 +396,26 @@ class GuidedAnswers:
     def target_property_for_goal(self) -> str:
         """The target property only when the active branch defines one (pure)."""
         return self.target_property.strip() if self.goal == GOAL_FILL else ""
+
+
+def task_scope_config_from_answers(answers: GuidedAnswers, language: str = "en") -> TaskScopeConfig:
+    """Map the wizard's change-population answers to a :class:`TaskScopeConfig` (pure).
+
+    Only the fill flow owns a harness scope: it is the flow with a test set,
+    whose population must stay independent from the entities the task changes.
+    The filter condition is carried as both the request text and the initial
+    explanation; the selector is compiled later at task creation.
+    """
+    condition = answers.scope_filter.strip() if answers.entity_scope == SCOPE_FILTER else ""
+    return TaskScopeConfig(
+        mode=answers.entity_scope,
+        template_names=[str(name).strip() for name in answers.templates if str(name).strip()],
+        target_property=answers.target_property.strip(),
+        property_type=answers.target_property_type.strip(),
+        scope_filter=condition,
+        selector_explanation=condition,
+        language=language,
+    )
 
 
 # --- Validation -----------------------------------------------------------
@@ -883,13 +905,21 @@ def assemble_prompt(answers: GuidedAnswers, language_labels: Mapping[str, str] |
         "### Task Goal",
         f"- **Flow:** {_flow_text(answers)}",
         f"- **Target Templates:** {templates}",
-        f"- **Entity Scope:** {_scope_text(answers)}",
-        "",
-        *input_lines,
-        "",
-        "### Target Property & Logic",
-        *_logic_lines(answers),
     ]
+    if answers.goal != GOAL_FILL:
+        # A fill task's change population is harness-owned (resolved from the
+        # TaskScopeConfig at task creation/planning); only create/custom keep
+        # their scope as a prompt instruction.
+        lines.append(f"- **Entity Scope:** {_scope_text(answers)}")
+    lines.extend(
+        [
+            "",
+            *input_lines,
+            "",
+            "### Target Property & Logic",
+            *_logic_lines(answers),
+        ]
+    )
     if needs_multilingual_output_section(answers):
         lines.extend(
             [
@@ -962,6 +992,7 @@ __all__ = [
     "metadata_property_choices",
     "property_choices",
     "property_type",
+    "task_scope_config_from_answers",
     "template_property_choices",
     "validate_answers",
 ]

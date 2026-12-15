@@ -22,7 +22,7 @@ from uwazi_admin_agent.domain.generation_outcome import plan_failure_outcome
 from uwazi_admin_agent.domain.llm_budget import LlmBudget
 from uwazi_admin_agent.domain.manifest import MigrationManifest, RunStatus, can_plan_run
 from uwazi_admin_agent.domain.plan_intent import PlanOutcome
-from uwazi_admin_agent.domain.prompt_chat import ChatMessage, build_final_prompt_from_chat
+from uwazi_admin_agent.domain.prompt_chat import build_final_prompt_from_chat
 from uwazi_admin_agent.domain.prompt_revision import (
     is_script_rejection,
     prompt_with_previous_script,
@@ -41,6 +41,7 @@ from uwazi_admin_agent.domain.suggestion import (
     SKIPPED_OP,
     SuggestionFilter,
 )
+from uwazi_admin_agent.domain.task_scope import TASK_SCOPE_FILTER, TaskScopeConfig
 from uwazi_admin_agent.domain.transient_errors import is_transient_error, transient_failure_message
 from uwazi_admin_agent.drivers.runtime import build_backup_store, build_runtime
 from uwazi_admin_agent.use_cases.generate_predictions_use_case import (
@@ -54,11 +55,18 @@ from uwazi_admin_agent.use_cases.generation_stages import (
     STAGE_SAVING,
 )
 from uwazi_admin_agent.use_cases.pass_memory import PassMemoryWatchdog, rss_report
+from uwazi_admin_agent.use_cases.task_scope import resolve_task_scope
 
 from .drift import refresh_baseline_after_run
 from .models import GenerateError, GenerationIncomplete, TableUpdateResult
+from .scope import (
+    compile_task_scope,
+    processing_scope_for_run,
+    task_scope_from_dict,
+    task_scope_to_dict,
+)
 from .script_llm import script_llm_runtime
-from .wiring import _paths, _script_caps_budget, build_suggestion_store, read_run_script
+from .wiring import _paths, _script_caps_budget, build_feedback_store, build_suggestion_store, read_run_script
 
 
 async def _generate_repair(
@@ -161,6 +169,7 @@ async def create_and_generate(
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
+    task_scope: TaskScopeConfig | None = None,
 ) -> None:
     """Run the WHOLE task creation under one memory watchdog.
 
@@ -185,6 +194,7 @@ async def create_and_generate(
             validation_config=validation_config,
             entity_dates=entity_dates,
             script_llm=script_llm,
+            task_scope=task_scope,
         )
     finally:
         watchdog.stop()
@@ -203,6 +213,7 @@ async def _create_and_generate(
     validation_config: Any | None = None,
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
+    task_scope: TaskScopeConfig | None = None,
 ) -> None:
     """Write the prompt + active-run pointer, then generate the script + the table.
 
@@ -238,6 +249,8 @@ async def _create_and_generate(
     # imported task: planning it replaces ``NOT_PLANNED`` in place, and the
     # stored prompt is the source of truth (never a caller's copy).
     created_by: str | None = user
+    prompt_thread_id: str | None = None
+    prompt_version_id: int | None = None
     existing = _paths(url).runs_path / name / "manifest.json"
     if existing.exists():
         try:
@@ -251,12 +264,34 @@ async def _create_and_generate(
         # Planning an existing (e.g. imported) task does not make the planner its
         # creator: carry the recorded author forward (None for legacy runs).
         created_by = pending.created_by
+        prompt_thread_id = pending.prompt_thread_id
+        prompt_version_id = pending.prompt_version_id
         if entity_dates is None:
             # Re-planning an existing task keeps its scope (retry/sync/import).
             entity_dates = pending.entity_dates
         if script_llm is None:
             # A retry/import keeps the provider the task was created with.
             script_llm = pending.script_llm
+        if task_scope is None and pending.task_scope is not None:
+            # Re-planning an existing task keeps its harness-owned change scope.
+            task_scope = task_scope_from_dict(pending.task_scope)
+    if task_scope is not None:
+        try:
+            task_scope = await compile_task_scope(task_scope, user=user, password=password, url=url)
+            scope_runtime = build_runtime(user=user, password=password, url=url)
+            all_template_names = [
+                str(name).strip() for name in await scope_runtime.deps.template_api.get_template_names() if str(name).strip()
+            ]
+            resolved_scope = await resolve_task_scope(
+                scope_runtime.entity_api,
+                task_scope,
+                all_template_names=all_template_names,
+                entity_dates=entity_dates,
+            )
+        except Exception as exc:  # noqa: BLE001 — surface a clean creation error
+            raise GenerateError(f"Could not build the task's entity scope: {exc}") from exc
+        if not resolved_scope:
+            raise GenerateError("The task's entity scope selected no entities.")
     # The holdout is resolved and frozen BEFORE the generation turn: sampling
     # reads the instance once, and from the moment the set exists every
     # authoring read through build_runtime excludes those entities. AFTER the
@@ -268,17 +303,20 @@ async def _create_and_generate(
     # without a performance score — the empty validation card says that on its
     # own. Warning about it above the table told the operator something is broken
     # when nothing is.
+    resolved_validation_config = validation_config
     if validation_config is not None:
         try:
-            from .validation import build_validation_set
+            from .validation import build_validation_set, validation_config_from_set
 
-            frozen = await build_validation_set(url, name, validation_config, user, password, entity_dates=entity_dates)
+            frozen = await build_validation_set(url, name, validation_config, user, password)
             if frozen is None:
                 logger.info(
                     "no validation set built for run {} (property {!r}): running without a score",
                     name,
                     validation_config.property_name,
                 )
+            else:
+                resolved_validation_config = validation_config_from_set(frozen) or validation_config
         except Exception as exc:  # noqa: BLE001 — never lose the run over an optional set
             logger.warning("validation sampling failed for run {}: {}", name, exc)
     _paths(url).prompts_path.mkdir(parents=True, exist_ok=True)
@@ -349,8 +387,11 @@ async def _create_and_generate(
             error_step="generate",
             llm_budget=budget,
             script_llm=script_llm,
-            validation_config=_config_dict(validation_config),
+            validation_config=_config_dict(resolved_validation_config),
+            task_scope=task_scope_to_dict(task_scope),
             entity_dates=entity_dates,
+            prompt_thread_id=prompt_thread_id,
+            prompt_version_id=prompt_version_id,
         )
         runtime.backup_store.save_manifest(name, manifest)
         raise GenerateError(message) from exc
@@ -371,8 +412,11 @@ async def _create_and_generate(
         snapshot_dir=str(run_path),
         llm_budget=budget,
         script_llm=script_llm,
-        validation_config=_config_dict(validation_config),
+        validation_config=_config_dict(resolved_validation_config),
+        task_scope=task_scope_to_dict(task_scope),
         entity_dates=entity_dates,
+        prompt_thread_id=prompt_thread_id,
+        prompt_version_id=prompt_version_id,
     )
     runtime.backup_store.save_manifest(name, manifest)
 
@@ -610,6 +654,11 @@ async def generate_predictions(
         property_types=runtime.property_types,
         llm_cache=runtime.file_cache,
     )
+    if shared_ids is None:
+        scope_ids = await processing_scope_for_run(url, run_id, user, password, runtime=runtime)
+        processing_scope = sorted(scope_ids) if scope_ids is not None else None
+    else:
+        processing_scope = None
     await use_case.run(
         script,
         run_id=run_id,
@@ -624,6 +673,8 @@ async def generate_predictions(
         # stored value must never become the proposal it is compared against.
         hidden_property=hidden_measured_property(url, run_id),
         entity_dates=entity_dates_override if entity_dates_override is not None else manifest.entity_dates,
+        processing_scope=processing_scope,
+        discovery_templates=(list(manifest.task_scope.get("template_names") or []) if manifest.task_scope else None),
     )
     return use_case.last_reconciliation or ReconciliationSummary()
 
@@ -631,7 +682,7 @@ async def generate_predictions(
 async def regenerate_from_chat(
     url: str,
     run_id: str,
-    history: list[ChatMessage],
+    thread_id: str,
     user: str,
     password: str,
     budget: LlmBudget | None = None,
@@ -675,9 +726,27 @@ async def regenerate_from_chat(
 
     Returns the reconciliation summary. Errors propagate: the caller shows them.
     """
-    runtime = build_runtime(user=user, password=password, url=url)
+    from .validation import holdout_ids as run_holdout_ids
+
+    feedback_store = build_feedback_store(url)
+    if feedback_store.get_thread(thread_id) is None:
+        raise GenerateError("The prompt conversation could not be found.")
+    history = feedback_store.list_messages(thread_id)
+    runtime = build_runtime(
+        user=user,
+        password=password,
+        url=url,
+        holdout_ids=run_holdout_ids(url, run_id) or None,
+    )
     manifest = runtime.backup_store.load_manifest(run_id)
     run_path = _paths(url).runs_path / run_id
+    task_scope = task_scope_from_dict(manifest.task_scope)
+    if task_scope is not None and task_scope.mode == TASK_SCOPE_FILTER and not task_scope.selector_code.strip():
+        # The operator edited the entities-set text after creation: author the
+        # selector from the new text before the planning pass resolves the scope.
+        task_scope = await compile_task_scope(task_scope, user=user, password=password, url=url)
+        manifest.task_scope = task_scope_to_dict(task_scope)
+        runtime.backup_store.save_manifest(run_id, manifest)
     final_prompt = build_final_prompt_from_chat(history)
     # A chat request can change the Date created window in prose. Recover the
     # LAST stated window and use it for this pass (and persist it below), or
@@ -740,6 +809,8 @@ async def regenerate_from_chat(
 
     if on_stage is not None:
         on_stage(STAGE_SAVING)
+    now = datetime.now(timezone.utc)
+    version = feedback_store.create_version(thread_id, run_id, final_prompt, created_by=user, now=now)
     emit_generated_script(script, run_path)
     manifest.script = script.python_code
     manifest.plan_kind = script.plan_kind
@@ -749,7 +820,11 @@ async def regenerate_from_chat(
     manifest.error_step = None
     manifest.entity_dates = effective_scope
     manifest.validated_prompt = final_prompt
+    manifest.prompt_thread_id = thread_id
+    manifest.prompt_version_id = version.id
     runtime.backup_store.save_manifest(run_id, manifest)
+    feedback_store.mark_thread_messages_applied(thread_id, now)
+    feedback_store.apply_feedback_for_run(run_id, version.id, now)
     logger.info(
         "regenerated from chat run={} prompt_chars={} plan_kind={}",
         run_id,

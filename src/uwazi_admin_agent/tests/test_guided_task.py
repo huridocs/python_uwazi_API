@@ -31,6 +31,7 @@ from uwazi_admin_agent.domain.guided_task import (
     metadata_property_choices,
     property_choices,
     property_type,
+    task_scope_config_from_answers,
     template_property_choices,
     validate_answers,
 )
@@ -262,7 +263,8 @@ def test_assembled_prompt_carries_the_answers_and_structure() -> None:
     assert "### Task Goal" in prompt
     assert "Fill multiselect property `topics`" in prompt
     assert "- **Target Templates:** Judgment" in prompt
-    assert "currently empty" in prompt
+    assert "currently empty" not in prompt
+    assert "- **Entity Scope:**" not in prompt
     assert "`topics`" in prompt
     assert "Classification rules" in prompt
     assert "Assign all relevant existing thesaurus terms" in prompt
@@ -320,7 +322,8 @@ def test_empty_scope_is_goal_aware() -> None:
     )
     assert "property named by the task" in custom
     classify = assemble_prompt(_classify_answers(entity_scope=SCOPE_EMPTY), {})
-    assert "target property is currently empty" in classify
+    assert "target property is currently empty" not in classify
+    assert "- **Entity Scope:**" not in classify
 
 
 def test_assembled_prompt_includes_document_guidance_only_when_reading_documents_and_supplied() -> None:
@@ -335,7 +338,7 @@ def test_assembled_prompt_includes_document_guidance_only_when_reading_documents
     assert "Document reading guidance" not in metadata_only
 
 
-def test_assembled_prompt_lists_metadata_properties_and_scope_filter() -> None:
+def test_assembled_prompt_lists_metadata_properties_but_fill_omits_scope() -> None:
     prompt = assemble_prompt(
         _classify_answers(
             sources=(SOURCE_METADATA,),
@@ -346,7 +349,54 @@ def test_assembled_prompt_lists_metadata_properties_and_scope_filter() -> None:
         {},
     )
     assert "`title`" in prompt and "`summary`" in prompt
-    assert "creationDate > 2025-01-01" in prompt
+    assert "creationDate > 2025-01-01" not in prompt
+    assert "- **Entity Scope:**" not in prompt
+
+    custom = assemble_prompt(
+        GuidedAnswers(
+            goal=GOAL_CUSTOM,
+            sources=(SOURCE_PDF,),
+            entity_scope=SCOPE_FILTER,
+            scope_filter="states is filled",
+            custom_description="Do it",
+        ),
+        {},
+    )
+    assert "- **Entity Scope:**" in custom
+    assert "states is filled" in custom
+
+    create = assemble_prompt(
+        GuidedAnswers(
+            goal=GOAL_CREATE,
+            create_source=CREATE_SOURCE_EXISTING,
+            templates=("Order",),
+            source_templates=("Judgment",),
+            create_source_properties=("title",),
+            create_target_properties=("title",),
+            entity_scope=SCOPE_FILTER,
+            scope_filter="judge is Doe",
+        ),
+        {},
+    )
+    assert "- **Entity Scope (source entities):**" in create
+    assert "judge is Doe" in create
+
+
+def test_task_scope_config_comes_from_the_scope_answers() -> None:
+    config = task_scope_config_from_answers(
+        _classify_answers(
+            templates=("Judgment",),
+            entity_scope=SCOPE_FILTER,
+            scope_filter="  court is Kigali  ",
+        ),
+        "es",
+    )
+    assert config.mode == SCOPE_FILTER
+    assert config.template_names == ["Judgment"]
+    assert config.target_property == "topics"
+    assert config.scope_filter == "court is Kigali"
+    assert config.selector_explanation == "court is Kigali"
+    assert config.language == "es"
 
 
 def test_assembled_prompt_names_output_languages_and_source_mode_for_text_properties() -> None:

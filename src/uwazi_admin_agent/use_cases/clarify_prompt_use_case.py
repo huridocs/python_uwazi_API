@@ -44,21 +44,19 @@ class ClarifyPromptUseCase:
         self,
         prompt: str,
         allowance_note: str = "",
-        validation_note: str = "",
     ) -> PromptUnderstanding:
         """Run the agent once on ``prompt`` and return its understanding.
 
-        ``allowance_note``/``validation_note`` are ALREADY-FORMATTED operator
-        blocks (see :func:`allowance_note_to_user_block` and
-        :func:`validation_note_to_user_block`): the wizard's AI-allowance and
-        test-set steps run before this call, and appending them to the user
-        prompt makes the restatement and the clarifying questions match what the
-        task can afford and what its score will measure. Both are empty when
-        unset, so the sent text is unchanged.
+        ``allowance_note`` is an ALREADY-FORMATTED operator block (see
+        :func:`allowance_note_to_user_block`): the wizard's AI-allowance step
+        runs before this call, and appending it to the user prompt makes the
+        restatement and the clarifying questions match what the task can
+        afford. The test set is never sent to this prompt. Empty when unset, so
+        the sent text is unchanged.
         """
         system_prompt = CLARIFY_SYSTEM_PROMPT_TEMPLATE.replace("{instance_schema}", await fetch_schema_context(self._deps))
         agent = self._build_agent(self._llm.get_model(), system_prompt)
-        run = await agent.run(prompt + allowance_note + validation_note)
+        run = await agent.run(prompt + allowance_note)
         output = run.output
         if not isinstance(output, PromptUnderstanding):
             raise RuntimeError(f"Agent returned an unsupported output type: {type(output).__name__}")
