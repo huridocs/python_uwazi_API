@@ -47,10 +47,13 @@ from uwazi_admin_agent.domain.validation_selector import (
     selector_shared_ids,
     shared_ids_in_text,
 )
+from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
+from uwazi_admin_agent.ports.segmentation_repository_port import SegmentationRepositoryPort
 from uwazi_admin_agent.use_cases.script_exec_namespace import (
     build_validation_selector_namespace,
     run_script_sync,
 )
+from uwazi_admin_agent.use_cases.source_checks import SourcePreconditionChecker
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 
 # How many extra entities to inspect to still find ``sample_size`` carrying the
@@ -69,6 +72,15 @@ def _property_value(entity_any: Any, property_name: str, language: str) -> Any:
     if property_name == "_title":
         return getattr(entity_any, "title", None)
     return value_in_language(metadata.get(property_name), language)
+
+
+def _entity_metadata(entity: Any) -> dict[str, Any]:
+    """The metadata dict carried by either entity shape (pure)."""
+    if isinstance(entity, dict):
+        metadata = entity.get("metadata")
+    else:
+        metadata = getattr(entity, "metadata", None)
+    return metadata if isinstance(metadata, dict) else {}
 
 
 def _has_value(value: Any) -> bool:
@@ -126,11 +138,41 @@ def _selected(
     return shared_ids, labels
 
 
+async def _selected_checked(
+    selected: list[str],
+    entities_by_id: dict[str, Any],
+    property_name: str,
+    language: str,
+    wanted: int,
+    checker: SourcePreconditionChecker,
+) -> tuple[list[str], dict[str, Any]]:
+    """Like :func:`_selected`, also requiring the declared source/language."""
+    shared_ids: list[str] = []
+    labels: dict[str, Any] = {}
+    for shared_id in selected:
+        if len(shared_ids) >= wanted:
+            break
+        entity = entities_by_id.get(shared_id)
+        if entity is None:
+            continue
+        value = _property_value(entity, property_name, language)
+        if not _has_value(value):
+            continue
+        if not await checker.accepts(shared_id, _entity_metadata(entity), metadata_language=language):
+            continue
+        shared_ids.append(shared_id)
+        labels[label_key(shared_id, language)] = value
+    return shared_ids, labels
+
+
 async def resolve_validation_set(
     entity_api: EntityApiPort,
     run_id: str,
     config: ValidationConfig,
     now: datetime | None = None,
+    *,
+    entity_repository: EntityRepositoryPort | None = None,
+    segmentation_repository: SegmentationRepositoryPort | None = None,
 ) -> ValidationSet | None:
     """Freeze a sample for one run, or None when nothing judgeable was found.
 
@@ -156,6 +198,12 @@ async def resolve_validation_set(
     property_name = validation_property_name(config.property_name)
     wanted = max(1, int(config.sample_size))
     limit = wanted * _SCAN_MULTIPLIER
+    checker = SourcePreconditionChecker(
+        config,
+        row_language=config.language,
+        entity_repository=entity_repository,
+        segmentation_repository=segmentation_repository,
+    )
 
     selection_code = (config.selector_code or "").strip()
     named = [str(shared_id).strip() for shared_id in config.shared_ids if str(shared_id).strip()]
@@ -165,7 +213,14 @@ async def resolve_validation_set(
         # labels. Asking the model again could pick other entities, which is
         # how a copied task ended up scoring a different population.
         entities_by_id = await _entities_by_id(entity_api, named, {}, config.language)
-        shared_ids, labels = _selected(named, entities_by_id, property_name, config.language, wanted)
+        shared_ids, labels = await _selected_checked(
+            named,
+            entities_by_id,
+            property_name,
+            config.language,
+            wanted,
+            checker,
+        )
     elif config.mode == VALIDATION_CUSTOM and selection_code:
         raw = await asyncio.to_thread(_run_selector, entity_api, selection_code)
         selected = selector_shared_ids(raw)
@@ -187,7 +242,14 @@ async def resolve_validation_set(
         missing = missing[: max(wanted, wanted * _SCAN_MULTIPLIER)]
         fetched_by_id = await _entities_by_id(entity_api, missing, entities_by_id, config.language)
         entities_by_id.update(fetched_by_id)
-        shared_ids, labels = _selected(selected, entities_by_id, property_name, config.language, wanted)
+        shared_ids, labels = await _selected_checked(
+            selected,
+            entities_by_id,
+            property_name,
+            config.language,
+            wanted,
+            checker,
+        )
     else:
         candidates: list[Any] = []
         templates = config.template_names or [None]
@@ -196,7 +258,15 @@ async def resolve_validation_set(
                 continue
             found = await entity_api.get_entities_by_template(template_name, config.language, limit)
             candidates.extend(list(found._all_entities) or list(found.examples))
-        shared_ids, labels = _selected_from_entities(candidates, property_name, config.language, wanted)
+        order, by_id = _ordered_entities(candidates)
+        shared_ids, labels = await _selected_checked(
+            order,
+            by_id,
+            property_name,
+            config.language,
+            wanted,
+            checker,
+        )
 
     if config.mode == VALIDATION_CUSTOM and len(shared_ids) < wanted:
         logger.warning(
@@ -219,6 +289,11 @@ async def resolve_validation_set(
         shared_ids=shared_ids,
         labels=labels,
         mode=VALIDATION_AUTOMATIC if config.mode == VALIDATION_AUTOMATIC else VALIDATION_CUSTOM,
+        sources=list(config.sources),
+        input_language_mode=config.input_language_mode,
+        input_languages=list(config.input_languages),
+        output_language_mode=config.output_language_mode,
+        output_languages=list(config.output_languages),
         input_properties=sorted({str(name).strip() for name in config.input_properties if str(name).strip()}),
         selector_explanation=(config.selector_explanation or "").strip() if config.mode == VALIDATION_CUSTOM else "",
         selector_code=selection_code,
@@ -254,13 +329,8 @@ async def _entities_by_id(
     return found
 
 
-def _selected_from_entities(
-    entities: list[Any],
-    property_name: str,
-    language: str,
-    wanted: int,
-) -> tuple[list[str], dict[str, Any]]:
-    """Keep the first ``wanted`` entities carrying a measurable value (pure)."""
+def _ordered_entities(entities: list[Any]) -> tuple[list[str], dict[str, Any]]:
+    """Deduplicate entities keeping their discovery order (pure)."""
     by_id: dict[str, Any] = {}
     order: list[str] = []
     for entity in entities:
@@ -268,7 +338,7 @@ def _selected_from_entities(
         if shared_id and shared_id not in by_id:
             by_id[shared_id] = entity
             order.append(shared_id)
-    return _selected(order, by_id, property_name, language, wanted)
+    return order, by_id
 
 
 __all__ = ["resolve_validation_set"]

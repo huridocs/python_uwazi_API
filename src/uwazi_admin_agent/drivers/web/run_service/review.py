@@ -28,6 +28,9 @@ _SELECT_CATALOG: dict[tuple[str, str, str, str], dict[str, str]] = {}
 
 # ``{sharedId: title}`` per instance+language, filled by the review surfaces.
 _RELATIONSHIP_TITLES: dict[tuple[str, str], dict[str, str]] = {}
+# ``sharedId``s already looked up for the title cache: an unresolved id is
+# cached as attempted (not retried on every render while Uwazi is unreachable).
+_RELATIONSHIP_TITLES_ATTEMPTED: dict[tuple[str, str], set[str]] = {}
 
 
 # ``[(sharedId, title)]`` per (instance, template, property, language, search, limit).
@@ -110,7 +113,14 @@ def get_entity_suggestions(
     return build_suggestion_store(url).get_entity(run_id, shared_id, language, f)
 
 
-def property_labels_for(url: str, template_name: str | None, user: str, password: str) -> dict[str, str]:
+def property_labels_for(
+    url: str,
+    template_name: str | None,
+    user: str,
+    password: str,
+    *,
+    fetch: bool = True,
+) -> dict[str, str]:
     """``{property_name: label}`` for one template, cached; ``{}`` when unresolvable.
 
     A suggestion row names its property by the template's property ``name``
@@ -127,6 +137,8 @@ def property_labels_for(url: str, template_name: str | None, user: str, password
     cached = _PROPERTY_LABELS.get(key)
     if cached is not None:
         return cached
+    if not fetch:
+        return {}
     labels: dict[str, str] = {}
     try:
         runtime = build_runtime(user=user, password=password, url=url)
@@ -137,7 +149,14 @@ def property_labels_for(url: str, template_name: str | None, user: str, password
     return labels
 
 
-def property_types_for(url: str, template_name: str | None, user: str, password: str) -> dict[str, str]:
+def property_types_for(
+    url: str,
+    template_name: str | None,
+    user: str,
+    password: str,
+    *,
+    fetch: bool = True,
+) -> dict[str, str]:
     """``{property_name: type}`` for one template, cached; ``{}`` when unresolvable.
 
     The review table and the entity window need the property TYPE to render a
@@ -153,6 +172,8 @@ def property_types_for(url: str, template_name: str | None, user: str, password:
     cached = _PROPERTY_TYPES.get(key)
     if cached is not None:
         return cached
+    if not fetch:
+        return {}
     types: dict[str, str] = {}
     try:
         runtime = build_runtime(user=user, password=password, url=url)
@@ -216,6 +237,8 @@ def select_value_catalog(
     property_name: str | None,
     user: str,
     password: str,
+    *,
+    fetch: bool = True,
 ) -> dict[str, str]:
     """``{label: value id}`` for one select/multiselect property, cached; ``{}`` when unresolvable.
 
@@ -232,6 +255,8 @@ def select_value_catalog(
     cached = _SELECT_CATALOG.get(key)
     if cached is not None:
         return cached
+    if not fetch:
+        return {}
     ids: dict[str, str] = {}
     try:
         runtime = build_runtime(user=user, password=password, url=url)
@@ -253,6 +278,8 @@ def relationship_titles_for(
     user: str,
     password: str,
     language: str | None = None,
+    *,
+    fetch: bool = True,
 ) -> dict[str, str]:
     """``{sharedId: title}`` for relationship targets, cached per (instance, language).
 
@@ -266,8 +293,9 @@ def relationship_titles_for(
     """
     key = (url, language or "")
     cached = _RELATIONSHIP_TITLES.setdefault(key, {})
-    wanted = [shared_id for shared_id in dict.fromkeys(shared_ids) if shared_id and shared_id not in cached]
-    if wanted:
+    attempted = _RELATIONSHIP_TITLES_ATTEMPTED.setdefault(key, set())
+    wanted = [shared_id for shared_id in dict.fromkeys(shared_ids) if shared_id and shared_id not in attempted]
+    if wanted and fetch:
         try:
             runtime = build_runtime(user=user, password=password, url=url)
             resolved = runtime.relationship_catalog.titles_for(wanted, language) if runtime.relationship_catalog else {}
@@ -275,7 +303,19 @@ def relationship_titles_for(
             logger.warning("could not resolve relationship titles on {}: {}", url, exc)
             resolved = {}
         cached.update(resolved)
+        attempted.update(wanted)
     return {shared_id: cached[shared_id] for shared_id in dict.fromkeys(shared_ids) if shared_id in cached}
+
+
+def relationship_titles_pending(url: str, shared_ids: list[str], language: str | None = None) -> bool:
+    """Whether any of ``shared_ids`` has not had its title lookup attempted yet.
+
+    Pure cache inspection: the review table uses this to decide whether to
+    warm titles in a worker thread instead of doing the HTTP read inline.
+    """
+    key = (url, language or "")
+    attempted = _RELATIONSHIP_TITLES_ATTEMPTED.get(key, set())
+    return any(shared_id and shared_id not in attempted for shared_id in shared_ids)
 
 
 def relationship_candidates(
@@ -287,6 +327,8 @@ def relationship_candidates(
     language: str | None = None,
     search: str | None = None,
     limit: int = 50,
+    *,
+    fetch: bool = True,
 ) -> list[tuple[str, str]]:
     """``[(sharedId, title)]`` a relationship property may link to, filtered by ``search``.
 
@@ -303,21 +345,24 @@ def relationship_candidates(
     cached = _RELATIONSHIP_CANDIDATES.get(key)
     if cached is not None:
         return cached
+    if not fetch:
+        return []
     try:
         runtime = build_runtime(user=user, password=password, url=url)
         catalog = runtime.relationship_catalog
         if catalog is None:
-            return []
-        found = catalog.candidates(
-            template_name,
-            property_name,
-            search=search,
-            limit=limit,
-            language=language,
-        )
+            found: list[tuple[str, str]] = []
+        else:
+            found = catalog.candidates(
+                template_name,
+                property_name,
+                search=search,
+                limit=limit,
+                language=language,
+            )
     except Exception as exc:  # noqa: BLE001 — a display lookup never blocks the window
         logger.warning("could not resolve relationship candidates for {}.{}: {}", template_name, property_name, exc)
-        return []
+        found = []
     _RELATIONSHIP_CANDIDATES[key] = found
     return found
 

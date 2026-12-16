@@ -276,12 +276,9 @@ def _holdout_row(subs: list[Suggestion]) -> OperationReviewRow:
     )
 
 
-def test_a_test_set_sub_row_names_the_frozen_value_and_the_removal_action() -> None:
-    """The operator asked what "validate" means and how to act on the row.
-
-    The Current column of a test-set row is the FROZEN label the score compares
-    against, and the only actionable control is "Remove from test set" in the
-    entity window — the old note said "promote the entity" with no such button.
+def test_a_test_set_sub_row_names_the_frozen_value_without_a_note() -> None:
+    """The Current column of a test-set row is the FROZEN label the score compares
+    against; the row carries no extra note.
     """
     sub = _sub(
         id=9,
@@ -296,8 +293,7 @@ def test_a_test_set_sub_row_names_the_frozen_value_and_the_removal_action() -> N
     payload = view.suboperation_row(sub, checked=False, in_place=False)
 
     assert payload["current_label"] == "Frozen value"
-    assert "Remove from test set" in payload["note"]
-    assert "never applied" in payload["note"]
+    assert payload["note"] == ""
     assert "mismatch" in payload["status_note"]
 
 

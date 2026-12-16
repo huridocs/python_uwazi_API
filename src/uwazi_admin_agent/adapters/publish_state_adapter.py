@@ -12,6 +12,7 @@ synchronous, matching :class:`UwaziEntityRepository`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, override
 
@@ -46,6 +47,9 @@ class UwaziPublishStateRepository(PublishStatePort):
 
     @override
     async def read(self, shared_id: str, language: str | None = None) -> PublishState:
+        return await asyncio.to_thread(self._read, shared_id, language)
+
+    def _read(self, shared_id: str, language: str | None = None) -> PublishState:
         params = read_params(shared_id)
         cookies = {"locale": language} if language else {}
         response = self._client.http.request_adapter.get(
@@ -76,6 +80,9 @@ class UwaziPublishStateRepository(PublishStatePort):
         exact restore rather than a publish/unpublish toggle: a permission
         that was REMOVED by the run is re-added, and one it ADDED is dropped.
         """
+        await asyncio.to_thread(self._restore, shared_id, state)
+
+    def _restore(self, shared_id: str, state: PublishState) -> None:
         payload = {"ids": [shared_id], "permissions": list(state.permissions)}
         response = self._client.http.request_adapter.post(
             url=f"{self._client.http.url}/api/entities/permissions",

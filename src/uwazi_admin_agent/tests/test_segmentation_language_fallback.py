@@ -8,6 +8,7 @@ from uwazi_admin_agent.adapters.segmentation_repository_adapter import (
     UwaziSegmentationRepository,
     language_candidates,
 )
+from uwazi_api.domain.constants import LANGUAGE_TO_FILE_LANGUAGE
 from uwazi_api.domain.exceptions import SegmentationNotFoundError
 
 
@@ -21,6 +22,11 @@ def test_language_candidates_drops_duplicates_and_empty() -> None:
 
 def test_language_candidates_empty_installed_returns_requested() -> None:
     assert language_candidates("pt", []) == ["pt"]
+
+
+def test_portuguese_maps_to_uwazi_file_language_code() -> None:
+    """Uwazi stores Portuguese file rows as ``por`` (not the invalid ``prt``)."""
+    assert LANGUAGE_TO_FILE_LANGUAGE["pt"] == "por"
 
 
 class _Files:

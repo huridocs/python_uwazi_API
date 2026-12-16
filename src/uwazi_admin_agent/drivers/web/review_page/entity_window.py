@@ -79,6 +79,8 @@ from uwazi_admin_agent.drivers.web.run_service import (
     property_labels_for,
     property_types_for,
     read_validation_label,
+    relationship_candidates,
+    relationship_titles_for,
     rescore_run,
     resolve_entity_document,
     revert_entity_rows,
@@ -105,7 +107,7 @@ from .core import (
 from .dialogs import _simple_confirm
 
 
-def _open_entity_window(
+async def _open_entity_window(
     state: dict[str, Any],
     shared_id: str,
     language: str | None = None,
@@ -132,6 +134,20 @@ def _open_entity_window(
     if not suggestions:
         ui.notify(f"No suggestions for {shared_id}", type="warning")
         return
+    client = context.client
+    instance = state["instance_url"]
+    credentials = credentials_for_instance(instance)
+    if credentials is not None:
+        # Resolve the display metadata (labels, types, titles, value catalogs)
+        # in a worker thread: these lookups are cached HTTP reads against Uwazi,
+        # and doing them inline froze the event loop (and the websocket).
+        await asyncio.to_thread(
+            _prefetch_entity_metadata,
+            instance,
+            credentials.user,
+            credentials.password,
+            suggestions,
+        )
     title = suggestions[0].entity_title or shared_id
     # The title alone: the sharedId is in the browser link and in the table, and
     # printing it beside the title only crowded the header.
@@ -146,7 +162,7 @@ def _open_entity_window(
     # single-row result (or the first/last row) never gets a button that just
     # reloads the entity the operator is already reading.
     previous_row, next_row = row_neighbours(_navigation_pairs(state), (shared_id, language))
-    with context.client.layout:
+    with client.layout:
         with ui.dialog() as dialog, ui.card().classes("w-full uw-dialog").props("style=height:100dvh"):
             dialog.props("maximized")
             with ui.column().classes("w-full h-full items-stretch no-wrap"):
@@ -599,7 +615,74 @@ def _entity_header(
             )
 
 
-def _template_labels(run_id: str) -> dict[str, dict[str, str]]:
+def _prefetch_entity_metadata(
+    url: str,
+    user: str,
+    password: str,
+    suggestions: list[Suggestion],
+) -> None:
+    """Warm the display caches for one entity window in a worker thread.
+
+    Runs the same cached lookups the sync render helpers use, so the render
+    itself only reads memory even when Uwazi is slow or unreachable. Failures
+    are cached as empty by the lookups, so the subsequent render cannot retry
+    them on the event loop.
+    """
+    from uwazi_admin_agent.domain.relationship_values import shared_ids_of
+
+    from .value_pickers import RELATIONSHIP_CANDIDATE_LIMIT
+
+    templates: list[str] = []
+    for suggestion in suggestions:
+        if suggestion.template_name and suggestion.template_name not in templates:
+            templates.append(suggestion.template_name)
+    types: dict[str, str] = {}
+    for template in templates:
+        property_labels_for(url, template, user, password)
+        types.update(property_types_for(url, template, user, password))
+    relationship_rows = [
+        suggestion for suggestion in suggestions if types.get(suggestion.property_name or "") == RELATIONSHIP_TYPE
+    ]
+    if relationship_rows:
+        ids: list[str] = []
+        for suggestion in relationship_rows:
+            for value in (suggestion.proposed_value, suggestion.current_value, suggestion.selected_values):
+                for shared_id in shared_ids_of(value):
+                    if shared_id not in ids:
+                        ids.append(shared_id)
+        if ids:
+            relationship_titles_for(
+                url,
+                ids,
+                user,
+                password,
+                next((s.language for s in relationship_rows if s.language), None),
+            )
+    for suggestion in suggestions:
+        if not suggestion.template_name or not suggestion.property_name:
+            continue
+        prop_type = types.get(suggestion.property_name or "")
+        if prop_type == RELATIONSHIP_TYPE:
+            relationship_candidates(
+                url,
+                suggestion.template_name,
+                suggestion.property_name,
+                user,
+                password,
+                language=suggestion.language,
+                limit=RELATIONSHIP_CANDIDATE_LIMIT,
+            )
+        elif prop_type in (SELECT_TYPE, MULTISELECT_TYPE):
+            select_value_catalog(
+                url,
+                suggestion.template_name,
+                suggestion.property_name,
+                user,
+                password,
+            )
+
+
+def _template_labels(run_id: str, *, fetch: bool = True) -> dict[str, dict[str, str]]:
     """``{template_name: {property_name: label}}`` for every template the run writes.
 
     The review table's child rows and the Property filter show a property's
@@ -613,7 +696,8 @@ def _template_labels(run_id: str) -> dict[str, dict[str, str]]:
     if credentials is None:
         return {}
     return {
-        name: property_labels_for(url, name, credentials.user, credentials.password) for name in get_templates(url, run_id)
+        name: property_labels_for(url, name, credentials.user, credentials.password, fetch=fetch)
+        for name in get_templates(url, run_id)
     }
 
 
@@ -662,10 +746,10 @@ def _property_labels(suggestions: list[Suggestion]) -> dict[str, str]:
     credentials = credentials_for_instance(url)
     if credentials is None:
         return {}
-    return property_labels_for(url, template_name, credentials.user, credentials.password)
+    return property_labels_for(url, template_name, credentials.user, credentials.password, fetch=False)
 
 
-def _template_types(run_id: str) -> dict[str, dict[str, str]]:
+def _template_types(run_id: str, *, fetch: bool = True) -> dict[str, dict[str, str]]:
     """``{template_name: {property_name: type}}`` for every template the run writes.
 
     The review table needs a property's TYPE to render its value correctly: a
@@ -680,7 +764,8 @@ def _template_types(run_id: str) -> dict[str, dict[str, str]]:
     if credentials is None:
         return {}
     return {
-        name: property_types_for(url, name, credentials.user, credentials.password) for name in get_templates(url, run_id)
+        name: property_types_for(url, name, credentials.user, credentials.password, fetch=fetch)
+        for name in get_templates(url, run_id)
     }
 
 
@@ -725,7 +810,7 @@ def _relationship_titles_for(
 
     resolved_types = types if types is not None else _property_types_for_suggestions(suggestions)
     relationship_rows = [s for s in suggestions if resolved_types.get(s.property_name or "") == RELATIONSHIP_TYPE]
-    return relationship_titles(relationship_rows) if relationship_rows else {}
+    return relationship_titles(relationship_rows, fetch=False) if relationship_rows else {}
 
 
 def _property_types_for_suggestions(suggestions: list[Suggestion]) -> dict[str, str]:
@@ -743,7 +828,7 @@ def _property_types_for_suggestions(suggestions: list[Suggestion]) -> dict[str, 
     credentials = credentials_for_instance(url)
     if credentials is None:
         return {}
-    return property_types_for(url, template_name, credentials.user, credentials.password)
+    return property_types_for(url, template_name, credentials.user, credentials.password, fetch=False)
 
 
 def _render_value(value: Any, property_type: str | None, titles: dict[str, str] | None = None) -> str:
@@ -1053,7 +1138,9 @@ def _entity_suggestions(
                     # (picking a value back is exactly the review loop); every
                     # other non-runnable state is read-only.
                     editable = _suggestion_is_runnable(suggestion) or suggestion.discard_reason == ALL_VALUES_REJECTED_REASON
-                    picker = ui.select(
+                    from .value_pickers import searchable_select
+
+                    picker = searchable_select(
                         {option["label"]: _option_text(option) for option in options},
                         multiple=True,
                         value=selected,
@@ -1063,13 +1150,17 @@ def _entity_suggestions(
                             s,
                             list(e.value) if isinstance(e.value, list) else [],
                         ),
-                    ).props("dense outlined")
-                    picker.classes("w-full")
+                    )
                     if not editable:
                         picker.disable()
                     if not available:
                         _entity_value_label(
                             "Could not read this property's thesaurus — only the recommended values are listed.",
+                            "text-caption text-grey-7",
+                        )
+                    elif len(options) > 100:
+                        _entity_value_label(
+                            f"{len(options):,} labels available — type in the field to search and add any of them.",
                             "text-caption text-grey-7",
                         )
                     unpredicted = unpredicted_values(suggestion.current_value, selected)
@@ -1253,13 +1344,17 @@ async def _rescore_after_set_change(
             )
         return
     try:
-        # ``rescore_run`` is a coroutine (evaluate_run is async); it does its own
-        # blocking work on a worker thread, so awaiting it here is enough.
-        score = await rescore_run(
-            state["instance_url"],
-            state["run_id"],
-            credentials.user,
-            credentials.password,
+        # Run the scoring flow on a worker thread's own loop: its script passes
+        # and hydration do synchronous Uwazi I/O that must never stall the web
+        # event loop (websocket heartbeat / page responsiveness).
+        score = await asyncio.to_thread(
+            asyncio.run,
+            rescore_run(
+                state["instance_url"],
+                state["run_id"],
+                credentials.user,
+                credentials.password,
+            ),
         )
     except Exception as exc:  # noqa: BLE001 — the set change landed; the score is best-effort
         logger.warning("re-scoring after a set change failed for {}: {}", state["run_id"], exc)
@@ -1362,13 +1457,13 @@ def _navigation_pairs(state: dict[str, Any]) -> list[tuple[str, str | None]]:
     )
 
 
-def _navigate_entity(state: dict[str, Any], target: tuple[str, str | None]) -> None:
+async def _navigate_entity(state: dict[str, Any], target: tuple[str, str | None]) -> None:
     """Open another row of the current filter's list (the window's Previous/Next).
 
     The button is only created when :func:`row_neighbours` found that row, so
     this never wraps around to the current entity.
     """
-    _open_entity_window(state, target[0], target[1])
+    await _open_entity_window(state, target[0], target[1])
 
 
 async def _revert_entity_clicked(state: dict[str, Any], shared_id: str) -> None:
@@ -1459,15 +1554,18 @@ async def _revert_suboperation(
         return
     try:
         try:
-            row_language = await revert_suboperation(
-                state["instance_url"],
-                state["run_id"],
-                shared_id,
-                language,
-                property_name,
-                suggestion_id,
-                credentials.user,
-                credentials.password,
+            row_language = await asyncio.to_thread(
+                asyncio.run,
+                revert_suboperation(
+                    state["instance_url"],
+                    state["run_id"],
+                    shared_id,
+                    language,
+                    property_name,
+                    suggestion_id,
+                    credentials.user,
+                    credentials.password,
+                ),
             )
             with client:
                 ui.notify(
@@ -1503,8 +1601,11 @@ async def _revert_entity_rows(state: dict[str, Any], shared_id: str, client: Any
     state["_progress"](0, 1)
     try:
         try:
-            info = await revert_entity_rows(
-                state["instance_url"], state["run_id"], shared_id, credentials.user, credentials.password
+            info = await asyncio.to_thread(
+                asyncio.run,
+                revert_entity_rows(
+                    state["instance_url"], state["run_id"], shared_id, credentials.user, credentials.password
+                ),
             )
             state["_progress"](1, 1)
             with client:
@@ -1557,6 +1658,7 @@ def _select_catalog_map(suggestion: Suggestion) -> dict[str, str]:
         suggestion.property_name,
         credentials.user,
         credentials.password,
+        fetch=False,
     )
 
 

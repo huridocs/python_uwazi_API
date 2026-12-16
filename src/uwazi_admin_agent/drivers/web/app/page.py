@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import secrets
+from typing import Any
 
 from fastapi import Response
 from loguru import logger
@@ -25,7 +27,7 @@ from uwazi_admin_agent.drivers.web.session import (
 
 from ..header import brand_home, instance_badge
 from ..theme import FAVICON_SVG, install_theme
-from .broadcast import _refresh_rows_client
+from .broadcast import _refresh_rows_client_async
 from .login import _logout
 from .runs_table import _build_row_menu, _build_runs_table, _selection_toolbar
 from .state import _STATIC_DIR
@@ -62,7 +64,7 @@ def _build_page() -> None:
                 context.client._runs_table = table  # noqa: SLF001 — per-client handle for in-place refresh
     _build_row_menu()
 
-    ui.timer(5.0, _refresh_rows_client)
+    ui.timer(5.0, _refresh_rows_client_async)
 
     # Row clicks open the task's review page (``runs_table._on_row_click``).
     # Quasar's ``rowClick`` fires for EVERY click inside a row, so a capture
@@ -271,6 +273,62 @@ def _install_socket_guard() -> None:
     from uwazi_api.socket_guard import install
 
     install(core.sio)
+    _install_disconnect_safe_socket_app()
+
+
+class _DisconnectSafeSocketIoApp:
+    """Drop Engine.IO scopes whose client vanished before the first event.
+
+    Engine.IO's ASGI driver reads the first ASGI event (`http.request` or
+    `websocket.connect`) and returns an empty environ for anything else (e.g.
+    `http.disconnect` from a browser-aborted polling request), then raises
+    `KeyError('REQUEST_METHOD')`. The client is already gone; respond/close
+    quietly instead of logging an unhandled ASGI exception.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in ("http", "websocket"):
+            await self._inner(scope, receive, send)
+            return
+        first = await receive()
+        expected = "websocket.connect" if scope_type == "websocket" else "http.request"
+        if first.get("type") != expected:
+            if scope_type == "http":
+                with contextlib.suppress(Exception):
+                    await send(
+                        {
+                            "type": "http.response.start",
+                            "status": 400,
+                            "headers": [(b"content-length", b"0")],
+                        }
+                    )
+                    await send({"type": "http.response.body", "body": b""})
+            return
+        replayed = False
+
+        async def replay_receive() -> Any:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return first
+            return await receive()
+
+        await self._inner(scope, replay_receive, send)
+
+
+def _install_disconnect_safe_socket_app() -> None:
+    for route in app.routes:
+        if getattr(route, "path", None) != "/_nicegui_ws":
+            continue
+        inner = getattr(route, "app", None)
+        if inner is None or isinstance(inner, _DisconnectSafeSocketIoApp):
+            continue
+        route.app = _DisconnectSafeSocketIoApp(inner)
+        return
 
 
 def _storage_secret() -> str:

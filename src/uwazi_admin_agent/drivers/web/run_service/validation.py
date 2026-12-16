@@ -124,6 +124,8 @@ async def build_validation_set(
         run_id,
         config,
         now=datetime.now(timezone.utc),
+        entity_repository=runtime.entity_repository,
+        segmentation_repository=runtime.segmentation_repository,
     )
     if validation is None:
         return None
@@ -355,6 +357,11 @@ def validation_config_from_set(validation: ValidationSet | None) -> ValidationCo
         selector_explanation=validation.selector_explanation,
         shared_ids=list(validation.shared_ids),
         language=language,
+        sources=list(validation.sources),
+        input_language_mode=validation.input_language_mode,
+        input_languages=list(validation.input_languages),
+        output_language_mode=validation.output_language_mode,
+        output_languages=list(validation.output_languages),
         input_properties=list(validation.input_properties),
     )
 

@@ -43,9 +43,17 @@ def _scope() -> TaskScopeConfig:
         mode="filter",
         template_names=["Recommendation"],
         target_property="states",
+        property_type="text",
         selector_code="result = ['rec-1']",
         scope_filter="court is Kigali",
         selector_explanation="court is Kigali",
+        language="fr",
+        sources=["main_pdf", "metadata"],
+        input_language_mode="specific_fallback",
+        input_languages=["fr", "en"],
+        output_language_mode="specific",
+        output_languages=["en"],
+        input_properties=["judge"],
     )
 
 
@@ -59,6 +67,13 @@ def _custom_validation() -> ValidationConfig:
         selector_code="result = ['rec-1']",
         selector_explanation="the 2024 recommendations",
         shared_ids=["rec-1", "rec-2"],
+        language="fr",
+        sources=["main_pdf", "metadata"],
+        input_language_mode="specific_fallback",
+        input_languages=["fr", "en"],
+        output_language_mode="specific",
+        output_languages=["en"],
+        input_properties=["judge"],
     )
 
 
@@ -188,7 +203,7 @@ def test_update_validation_config_text_refuses_non_custom_or_missing_recipe(tmp_
         update_validation_config_text(URL, "none", "anything", paths=paths, backup_store=store)
 
 
-def test_export_tasks_csv_carries_task_definition_and_omits_runtime_and_provider(tmp_path: Path) -> None:
+def test_export_tasks_csv_carries_flat_task_definition_and_script_provider(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     store = FilesystemBackupStore(paths.runs_path)
     feedback = SqliteFeedbackStore(paths.feedback_db)
@@ -220,15 +235,53 @@ def test_export_tasks_csv_carries_task_definition_and_omits_runtime_and_provider
         feedback.close()
 
     row = next(csv.DictReader(io.StringIO(exported)))
-    assert row["run_id"] == "run"
+    assert row["format_version"] == "1"
+    assert row["task_name"] == "run"
     assert row["prompt"] == "Original prompt"
     assert row["validated_prompt"] == "Original prompt, clarified"
-    assert '"mode":"filter"' in row["task_scope"]
-    assert '"selector_explanation":"the 2024 recommendations"' in row["validation_config"]
-    assert '"created_from":"2024-01-01"' in row["entity_dates"]
-    assert '"max_cost":2.5' in row["llm_budget"]
+    assert row["scope_mode"] == "filter"
+    assert row["scope_language"] == "fr"
+    assert row["scope_sources"] == "main_pdf; metadata"
+    assert row["scope_input_language_mode"] == "specific_fallback"
+    assert row["scope_input_languages"] == "fr; en"
+    assert row["scope_output_language_mode"] == "specific"
+    assert row["scope_output_languages"] == "en"
+    assert row["scope_input_properties"] == "judge"
+    assert row["test_set_mode"] == "custom"
+    assert row["test_set_property"] == "states"
+    assert row["test_set_property_type"] == "text"
+    assert row["test_set_sample_size"] == "3"
+    assert row["test_set_language"] == "fr"
+    assert row["test_set_sources"] == "main_pdf; metadata"
+    assert row["test_set_input_language_mode"] == "specific_fallback"
+    assert row["test_set_input_languages"] == "fr; en"
+    assert row["test_set_output_language_mode"] == "specific"
+    assert row["test_set_output_languages"] == "en"
+    assert row["test_set_input_properties"] == "judge"
+    assert row["test_set_shared_ids"] == "rec-1; rec-2"
+    assert row["test_set_selector_explanation"] == "the 2024 recommendations"
+    assert row["created_from"] == "2024-01-01"
+    assert row["created_to"] == "2024-12-31"
+    assert row["ai_max_cost"] == "2.5"
+    assert row["ai_max_requests"] == "50"
+    assert row["ai_price_model"] == "m"
+    assert row["ai_input_per_mtok"] == "0.1"
+    assert row["ai_output_per_mtok"] == "0.2"
+    assert row["script_llm_provider"] == OLLAMA_CLOUD
+    assert row["script_llm_model"] == "m"
     assert row["feedback"] == ""
-    assert "status" not in row and "script_llm" not in row and "error" not in row
+    for omitted in (
+        "status",
+        "created_at",
+        "error",
+        "task_scope",
+        "validation_config",
+        "test_set_config",
+        "entity_dates",
+        "llm_budget",
+        "script_llm",
+    ):
+        assert omitted not in row
 
 
 def test_dialog_summaries_describe_persisted_recipes() -> None:

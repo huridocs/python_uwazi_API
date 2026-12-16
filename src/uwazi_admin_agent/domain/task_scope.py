@@ -12,7 +12,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
+
+from uwazi_admin_agent.domain.source_preconditions import SourceLanguagePreconditions
 
 TASK_SCOPE_ALL = "all"
 TASK_SCOPE_EMPTY = "empty"
@@ -52,7 +54,7 @@ def canonicalize_template_names(names: Iterable[str], available: Iterable[str]) 
     return result
 
 
-class TaskScopeConfig(BaseModel):
+class TaskScopeConfig(SourceLanguagePreconditions):
     """The wizard's change-population answer for one fill task (intent only; no I/O)."""
 
     model_config = ConfigDict(frozen=True)

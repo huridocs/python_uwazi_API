@@ -379,6 +379,47 @@ def test_suboperation_row_reads_an_empty_selection_as_nothing_written() -> None:
     assert row["extra_selection"] == ""
 
 
+def test_test_set_multiselect_chips_match_the_frozen_value_not_all_green() -> None:
+    sub = _sub(1, property_name="keywords", proposed=["A", "B", "C"], current=["A", "C"], match=False)
+    sub = sub.model_copy(update={"is_validation": True})
+    row = view.suboperation_row(sub, checked=False, in_place=False, types={"keywords": "multiselect"})
+
+    assert row["is_validation"] is True
+    assert row["current_label"] == "Frozen value"
+    assert row["values"] == [
+        {"label": "A", "accepted": True},
+        {"label": "B", "accepted": False},
+        {"label": "C", "accepted": True},
+    ]
+    # A grey chip is "not in the frozen value", not an operator rejection.
+    assert row["has_rejected"] is False
+    assert row["extra_selection"] == ""
+
+
+def test_test_set_relationship_chips_match_the_frozen_ids_not_all_green() -> None:
+    sub = _sub(
+        1,
+        property_name="related",
+        proposed=[{"value": "a"}, {"value": "b"}],
+        current=[{"value": "a", "label": "Alpha"}, {"value": "c", "label": "Gamma"}],
+        match=False,
+    )
+    sub = sub.model_copy(update={"is_validation": True})
+    row = view.suboperation_row(
+        sub,
+        checked=False,
+        in_place=False,
+        types={"related": "relationship"},
+        titles={"a": "Alpha", "b": "Beta", "c": "Gamma"},
+    )
+
+    assert row["values"] == [
+        {"label": "Alpha", "accepted": True},
+        {"label": "Beta", "accepted": False},
+    ]
+    assert row["has_rejected"] is False
+
+
 # --- modified column ---------------------------------------------------------
 
 

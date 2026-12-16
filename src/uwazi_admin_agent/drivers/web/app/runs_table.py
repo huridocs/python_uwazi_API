@@ -87,10 +87,7 @@ def _columns() -> list[dict[str, Any]]:
             "style": "max-width: 160px; white-space: normal; word-break: break-word",
         },
         {"name": "last_executed", "label": "Last execution", "field": "last_executed", "align": "left", "sortable": True},
-        {"name": "modified", "label": "Modified", "field": "modified", "align": "right", "sortable": True},
-        {"name": "deleted", "label": "Deleted", "field": "deleted", "align": "right", "sortable": True},
-        {"name": "created_count", "label": "Created", "field": "created_count", "align": "right", "sortable": True},
-        {"name": "rewired", "label": "Reverted", "field": "rewired", "align": "right", "sortable": True},
+        {"name": "affected", "label": "Affected", "field": "affected", "align": "right", "sortable": True},
         {"name": "actions", "label": "Actions", "field": "actions", "align": "center", "sortable": False},
     ]
 
@@ -327,8 +324,12 @@ def _on_select(e: Any) -> None:
         selection = args
     else:
         selection = getattr(e, "selection", None) or []
-    visible = {row["id"] for row in _run_rows()}
-    context.client._task_selection = [row["id"] for row in selection if isinstance(row, dict) and row.get("id") in visible]
+    table = getattr(context.client, "_runs_table", None)
+    table_rows = (table.rows if table is not None and not table.is_deleted else None) or []
+    visible = {str(row.get("id")) for row in table_rows if isinstance(row, dict) and row.get("id") is not None}
+    context.client._task_selection = [
+        row["id"] for row in selection if isinstance(row, dict) and str(row.get("id")) in visible
+    ]
     # Enable/disable NOW, not on the next 5s refresh: the button is
     # Quasar-disabled until this runs, and a disabled q-btn silently eats clicks.
     _sync_bulk_delete_button()
@@ -353,20 +354,20 @@ def _selection_toolbar() -> None:
         # ``not_planned`` tasks and never spends AI.
         ui.button("Export CSV", icon="download", on_click=_export_tasks_csv).props("flat no-caps").classes(
             "uw-btn-ghost"
-        ).tooltip("Download every task with its prompt and validated prompt as a CSV")
+        ).tooltip("Download the selected task definitions as a flat CSV (no runtime state; API keys never exported)")
         ui.button("Import CSV", icon="upload", on_click=_import_tasks_csv).props("flat no-caps").classes(
             "uw-btn-ghost"
-        ).tooltip("Import tasks as “Drafted” from a CSV exported by this page (prompts only, no AI)")
+        ).tooltip("Import tasks as “Drafted” from a flat CSV exported by this page (no AI)")
         context.client._delete_selected_button = delete_button  # noqa: SLF001 — per-client enable state
 
 
 def _export_tasks_csv() -> None:
     """Open the task picker, then download the CSV for the selected tasks.
 
-    The prompts are the point: the table shows counters only, and the operator
-    needs the wording outside the app (review, diff, hand-off). A failure is
-    reported as a toast — the file is generated in memory, so nothing partial
-    reaches the browser.
+    The flat CSV carries each task definition (prompts, scope, test set,
+    dates, allowances, script-LLM provider choice and feedback) for review,
+    diff or hand-off. A failure is reported as a toast — the file is generated
+    in memory, so nothing partial reaches the browser.
     """
     instance = page_instance_url()
     if _session_ended(instance):
@@ -392,9 +393,10 @@ def _export_tasks_csv() -> None:
         with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl uw-dialog"):
             modal_header(dialog, "Export tasks")
             ui.label(
-                "Choose the tasks to include. The CSV carries each task definition: prompts, entities set, "
-                "test-set recipe, entity dates, AI allowance and feedback. Custom LLM provider details and "
-                "runtime status/counters are not exported."
+                "Choose the tasks to include. The CSV carries each flat task definition: prompts, entity set, "
+                "source and language settings, test-set recipe, entity dates, AI allowance, the custom "
+                "script-LLM provider/model/base URL and feedback. The provider API key and runtime "
+                "status/counters are never exported."
             ).classes("text-body2 text-grey-7")
             table = (
                 ui.table(
@@ -446,9 +448,9 @@ def _download_selected_tasks(dialog: Any, table: Any, instance: str) -> None:
 def _import_tasks_csv() -> None:
     """Open the upload dialog, then let the operator pick which rows to import.
 
-    Import is the inverse of the export: the prompts travel, the counters do
-    not. Tasks land as ``NOT_PLANNED`` — no AI and no Uwazi access — and the
-    operator plans each one later from the table.
+    Import is the inverse of the export: the flat task definition travels, the
+    counters and runtime state do not. Tasks land as ``NOT_PLANNED`` — no AI
+    and no Uwazi access — and the operator plans each one later from the table.
     """
     instance = page_instance_url()
     if _session_ended(instance):
@@ -460,18 +462,28 @@ def _import_tasks_csv() -> None:
             ui.label(
                 "Tasks are imported as “Drafted”. No AI runs and nothing is written to Uwazi during import. "
                 "Use “Prepare task” on a row to generate its script and review table. "
-                "The file must be a CSV exported by this app: prompts, entities set, test-set recipe, entity "
-                "dates, AI allowance and feedback travel; custom LLM provider details do not."
+                "The file must be a flat CSV exported by this app: prompts, entity set, source/language "
+                "settings, test-set recipe, entity dates, AI allowance, custom script-LLM provider/model/"
+                "base URL and feedback travel; the provider API key never does (re-enter it if needed)."
             ).classes("text-body2 text-grey-7")
             ui.upload(
                 on_upload=lambda event: _handle_tasks_upload(event, dialog, instance, tasks_area, actions_area),
                 auto_upload=True,
                 max_file_size=5_000_000,
             ).props('accept=".csv" flat').classes("w-full")
+            ui.label("Or paste the CSV content:").classes("text-body2 text-grey-7 q-mt-sm")
+            pasted_csv = ui.textarea(placeholder="name,prompt\n…").props("outlined autogrow").classes("w-full")
             tasks_area = ui.column().classes("w-full gap-2")
             actions_area = ui.row().classes("uw-dialog-footer")
             with actions_area:
                 ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
+                ui.button(
+                    "Read pasted CSV",
+                    icon="upload",
+                    on_click=lambda: _show_import_picker(
+                        str(pasted_csv.value or ""), dialog, instance, tasks_area, actions_area
+                    ),
+                ).props("flat no-caps color=primary")
     dialog.open()
 
 
@@ -498,6 +510,17 @@ async def _handle_tasks_upload(event: Any, dialog: Any, instance: str, tasks_are
         ui.notify(f"Could not read the file: {exc}", type="negative")
         return
     text = raw.decode("utf-8-sig", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    _show_import_picker(text, dialog, instance, tasks_area, actions_area)
+
+
+def _show_import_picker(text: str, dialog: Any, instance: str, tasks_area: Any, actions_area: Any) -> None:
+    """Parse CSV text (uploaded file or pasted content), then show the picker.
+
+    The parse is pure (``domain.task_import``): bad rows are reported and
+    skipped instead of aborting the CSV. Name collisions with existing or
+    in-flight runs are resolved to ``"<id> copy"`` when the rows are shown, so
+    the picker names what will actually be created.
+    """
     parsed = parse_tasks_csv(text)
     if not parsed.ok:
         ui.notify(parsed.error, type="negative", multi_line=True)

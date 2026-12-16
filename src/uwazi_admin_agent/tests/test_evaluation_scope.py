@@ -377,6 +377,70 @@ def test_the_evaluation_records_a_suggestion_for_a_streaming_script() -> None:
     assert held_rows[0].proposed_value == ["proposed"]
 
 
+def test_a_script_population_gate_still_scores_the_isolated_held_out_entity() -> None:
+    """A generated PREFER/newest-per-layout gate must not zero the scoring pass.
+
+    Production narrows target-template discovery to the harness processing
+    scope, but isolated validation exposes non-test reference entities. A
+    script whose own ranking gate skips the held-out entity gets one retry with
+    harness-scoped discovery, so the held-out row still receives its proposal.
+    """
+    api = _SearchApi(
+        [
+            AgentEntity(
+                shared_id="held",
+                title="Held",
+                template_name="Recommendation",
+                creation_date="2024-05-01",
+                metadata={"states": [{"value": "old"}], "document_type": ["x"]},
+            ),
+            AgentEntity(
+                shared_id="newer",
+                title="Newer reference",
+                template_name="Recommendation",
+                creation_date="2025-05-01",
+                metadata={"states": [{"value": "old"}], "document_type": ["x"]},
+            ),
+        ]
+    )
+    validation = ValidationSet(
+        run_id="run-1",
+        property_name="states",
+        property_type="multiselect",
+        template_names=["Recommendation"],
+        shared_ids=["held"],
+        labels={label_key("held", "en"): ["old"]},
+        mode=VALIDATION_CUSTOM,
+        created_at=datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc),
+    )
+    script = (
+        "def handle(entity, read):\n"
+        "    if entity.get('shared_id') != PREFER:\n"
+        "        return {'skip': 'iteration_cap', 'detail': 'waiting for newest reference'}\n"
+        "    return {'metadata': {'states': ['proposed']}}\n"
+        "\n"
+        "found = query_entities(mode='by_filter', template_name='Recommendation',\n"
+        "                       filters=[{'property_name': 'document_type', 'values': ['x']}], limit=3)\n"
+        "best = None\n"
+        "for example in found.examples:\n"
+        "    if example.get('shared_id') and (best is None or str(example.get('creation_date') or '') > best[0]):\n"
+        "        best = (str(example.get('creation_date') or ''), example.get('shared_id'))\n"
+        "PREFER = best[1] if best else None\n"
+        "for_each_entity(handle, template_name='Recommendation')\n"
+    )
+    use_case = ValidationEvaluationUseCase(
+        entity_api=api,
+        entity_repository=None,
+        file_repository=None,
+    )
+
+    asyncio.run(use_case.evaluate(script, validation))
+
+    assert use_case.last_rows is not None
+    held_rows = [row for row in use_case.last_rows if row.shared_id == "held"]
+    assert held_rows and held_rows[0].proposed_value == ["proposed"]
+
+
 def test_a_catalog_in_a_target_template_is_complete() -> None:
     """The reported shape: a relationship resolves values from the SAME template.
 

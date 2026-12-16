@@ -11,6 +11,7 @@ per-step revert anywhere in this UI.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from loguru import logger
@@ -212,7 +213,10 @@ async def _run_revert_task(state: dict[str, Any]) -> None:
     done: list[str] = []
     try:
         for kind, run_id in view.revert_targets:
-            await revert_run(instance, run_id, credentials.user, credentials.password)
+            await asyncio.to_thread(
+                asyncio.run,
+                revert_run(instance, run_id, credentials.user, credentials.password),
+            )
             done.append(f"{kind} {run_id}")
         ui.notify(f"Task reverted ({len(done)} run(s))", type="positive")
     except Exception as exc:  # noqa: BLE001 — leave the remainder visible for retry

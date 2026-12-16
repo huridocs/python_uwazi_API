@@ -58,10 +58,10 @@ def _summary_to_row(run: RunSummary, instance: str) -> dict[str, Any]:
         # luck, and would not survive a locale change.
         "created_ts": _timestamp(run.created_at),
         "last_executed": run.last_executed_at.strftime("%Y-%m-%d %H:%M") if run.last_executed_at else "—",
-        "modified": run.modified,
-        "deleted": run.deleted,
-        "created_count": run.created,
-        "rewired": run.rewired,
+        # One count of the entities this run touched that are still in
+        # Uwazi: the manifest's touch_counts() already subtracts entities a
+        # partial revert restored, and a fully reverted run counts zero.
+        "affected": run.modified + run.deleted + run.created + run.rewired,
         "error": bool(run.error),
         "busy": _run_is_busy(instance, run.run_id),
     }
@@ -85,13 +85,22 @@ def _creating_to_row(name: str, stage: str = "", created_by: str = "") -> dict[s
         # A task being generated is the newest one there is.
         "created_ts": time.time(),
         "last_executed": "—",
-        "modified": 0,
-        "deleted": 0,
-        "created_count": 0,
-        "rewired": 0,
+        "affected": 0,
         "error": False,
         "busy": True,
     }
+
+
+def _run_rows_for_instance(instance: str) -> list[dict[str, Any]]:
+    """Compute one instance's rows from disk + in-memory claims (thread-safe)."""
+    runs = list_runs(instance)
+    persisted_ids = {r.run_id for r in runs}
+    rows = [_summary_to_row(r, instance) for r in runs]
+    # Merge in runs whose generation is still in flight (not yet persisted).
+    for claim in operation_gate.run_claims(instance):
+        if claim.kind == "creating" and claim.run_id not in persisted_ids:
+            rows.append(_creating_to_row(claim.run_id, claim.note, claim.user))
+    return rows
 
 
 def _run_rows(instance: str | None = None) -> list[dict[str, Any]]:
@@ -106,14 +115,31 @@ def _run_rows(instance: str | None = None) -> list[dict[str, Any]]:
     instance = page_instance_url() if instance is None else instance
     if not session_is_active(instance):
         return []
-    runs = list_runs(instance)
-    persisted_ids = {r.run_id for r in runs}
-    rows = [_summary_to_row(r, instance) for r in runs]
-    # Merge in runs whose generation is still in flight (not yet persisted).
-    for claim in operation_gate.run_claims(instance):
-        if claim.kind == "creating" and claim.run_id not in persisted_ids:
-            rows.append(_creating_to_row(claim.run_id, claim.note, claim.user))
-    return rows
+    return _run_rows_for_instance(instance)
+
+
+async def _refresh_rows_client_async(instance: str | None = None) -> None:
+    """Timer-safe refresh: read the run manifests off the event loop."""
+    table = getattr(context.client, "_runs_table", None)
+    if table is None or table.is_deleted:
+        return
+    instance = page_instance_url() if instance is None else instance
+    if not session_is_active(instance):
+        if table.rows:
+            table.rows = []
+            table.selected = []
+            table.update()
+        return
+    try:
+        rows = await asyncio.to_thread(_run_rows_for_instance, instance)
+    except Exception:  # noqa: BLE001 — a disk read failure must not kill the timer
+        return
+    if table.is_deleted:
+        return
+    table.rows = rows
+    _prune_table_selection(table)
+    table.update()
+    _sync_bulk_delete_button(instance)
 
 
 def _refresh_rows_client(instance: str | None = None) -> None:

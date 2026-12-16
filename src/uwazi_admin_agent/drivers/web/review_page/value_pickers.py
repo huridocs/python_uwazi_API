@@ -1,4 +1,4 @@
-"""Value pickers for the entity window: a relationship's targets and a select's value.
+"""Value pickers for the entity window: a relationship's targets and select values.
 
 Both pickers persist the operator's choice through the SAME mechanism a
 multiselect uses (``set_selected_values`` → the row's ``selected_values``), so
@@ -10,14 +10,14 @@ for every pickable property type.
   resolved up front.
 * A ``select`` holds exactly ONE value: its picker is single-choice and stores
   a one-element selection.
-
-Neither picker carries a search box: the detail window is where a proposal is
-reviewed, and the candidates it can offer are already listed. A search field
-there only added a second, slower way to find the same values.
+* A ``multiselect`` holds any number of thesaurus labels; the thesaurus can
+  carry thousands of values, so its picker filters by typed text and virtualizes
+  the menu rather than rendering every option eagerly.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -32,6 +32,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
     relationship_candidates,
     relationship_titles_for,
 )
+from uwazi_admin_agent.drivers.web.run_service.review import relationship_titles_pending as _titles_pending
 from uwazi_admin_agent.drivers.web.session import credentials_for_instance, page_instance_url
 
 # How many candidates the picker lists. The relationship catalog is read once
@@ -63,6 +64,39 @@ def _persist(state: dict[str, Any], suggestion: Suggestion, selected: list[str] 
 def _label_with_recommended(title: str, recommended: bool) -> str:
     """The picker's display text: the title, marked when the script proposed it (pure)."""
     return f"{title} (recommended)" if recommended else title
+
+
+def searchable_select(
+    options: dict[str, str],
+    *,
+    value: Any,
+    label: str,
+    multiple: bool,
+    on_change: Callable[[Any], None],
+    clearable: bool = False,
+    use_chips: bool = False,
+) -> Any:
+    """A searchable, virtualized value picker that scales to thousands of options (UI).
+
+    NiceGUI's select forwards ``use-input`` to Quasar's QSelect, whose client-side
+    filter searches the complete option set as the operator types. ``virtual-scroll``
+    keeps only the visible slice rendered, so a thesaurus with thousands of values
+    stays responsive and every label remains reachable through search.
+    """
+    picker = ui.select(
+        options,
+        value=value,
+        label=label,
+        multiple=multiple,
+        clearable=clearable,
+        with_input=True,
+        on_change=on_change,
+    )
+    picker.props("dense outlined virtual-scroll")
+    if multiple or use_chips:
+        picker.props("use-chips")
+    picker.classes("w-full")
+    return picker
 
 
 def relationship_picker(
@@ -97,6 +131,7 @@ def relationship_picker(
             credentials.password,
             language=language,
             limit=RELATIONSHIP_CANDIDATE_LIMIT,
+            fetch=False,
         )
 
     try:
@@ -153,18 +188,18 @@ def single_select_picker(
         if label and label not in options:
             options.append(label)
     chosen = options[0] if selected else None
-    picker = ui.select(
+    picker = searchable_select(
         {label: label for label in options},
         value=chosen,
         clearable=True,
         label="Value",
+        multiple=False,
         on_change=lambda e, s=suggestion: _persist(
             state,
             s,
             [e.value] if isinstance(e.value, str) and e.value else [],
         ),
-    ).props("dense outlined")
-    picker.classes("w-full")
+    )
     if not _editable(suggestion, runnable):
         picker.disable()
     if not available:
@@ -182,8 +217,8 @@ def select_catalog(suggestion: Suggestion) -> list[str]:
     return catalog_labels(_select_catalog_map(suggestion))
 
 
-def relationship_titles(suggestions: list[Suggestion]) -> dict[str, str]:
-    """``{sharedId: title}`` for every target named by these rows (best effort)."""
+def _relationship_title_ids(suggestions: list[Suggestion]) -> list[str]:
+    """The distinct related-entity ids these rows name (pure)."""
     from uwazi_admin_agent.domain.relationship_values import shared_ids_of
 
     ids: list[str] = []
@@ -192,6 +227,16 @@ def relationship_titles(suggestions: list[Suggestion]) -> dict[str, str]:
             for shared_id in shared_ids_of(value):
                 if shared_id not in ids:
                     ids.append(shared_id)
+    return ids
+
+
+def relationship_titles(suggestions: list[Suggestion], *, fetch: bool = True) -> dict[str, str]:
+    """``{sharedId: title}`` for every target named by these rows (best effort).
+
+    ``fetch=False`` is the synchronous render path: it reads only the warm cache
+    and never performs HTTP on the event loop.
+    """
+    ids = _relationship_title_ids(suggestions)
     if not ids:
         return {}
     url = page_instance_url()
@@ -204,6 +249,22 @@ def relationship_titles(suggestions: list[Suggestion]) -> dict[str, str]:
         credentials.user,
         credentials.password,
         next((s.language for s in suggestions if s.language), None),
+        fetch=fetch,
+    )
+
+
+def relationship_titles_unwarmed(suggestions: list[Suggestion]) -> bool:
+    """Whether any relationship id these rows name has not been looked up yet."""
+    ids = _relationship_title_ids(suggestions)
+    if not ids:
+        return False
+    url = page_instance_url()
+    if not url:
+        return False
+    return _titles_pending(
+        url,
+        ids,
+        next((s.language for s in suggestions if s.language), None),
     )
 
 
@@ -211,6 +272,8 @@ __all__ = [
     "RELATIONSHIP_CANDIDATE_LIMIT",
     "relationship_picker",
     "relationship_titles",
+    "relationship_titles_unwarmed",
+    "searchable_select",
     "select_catalog",
     "single_select_picker",
 ]

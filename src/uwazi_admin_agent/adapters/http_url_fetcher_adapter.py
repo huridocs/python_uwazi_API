@@ -16,6 +16,7 @@ validated live alongside the rest of the harness.
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from typing import override
 from urllib.parse import urljoin, urlparse
@@ -81,6 +82,9 @@ class HttpUrlFetcherAdapter(UrlFetcherPort):
 
     @override
     async def fetch_text(self, url: str) -> str:
+        return await asyncio.to_thread(self._fetch_text_sync, url)
+
+    def _fetch_text_sync(self, url: str) -> str:
         chunks: list[bytes] = []
         total = 0
         try:

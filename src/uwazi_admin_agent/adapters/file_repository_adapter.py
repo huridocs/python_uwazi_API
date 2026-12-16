@@ -12,6 +12,7 @@ to ``"en"`` so the cookie is always a real locale.
 
 from __future__ import annotations
 
+import asyncio
 from typing import override
 
 from loguru import logger
@@ -31,7 +32,7 @@ class UwaziFileRepository(FileRepositoryPort):
 
     @override
     async def get_file_bytes(self, filename: str) -> bytes | None:
-        return self._repo.get_document_by_file_name(filename)
+        return await asyncio.to_thread(self._repo.get_document_by_file_name, filename)
 
     @override
     async def upload_document(
@@ -42,26 +43,36 @@ class UwaziFileRepository(FileRepositoryPort):
         # always PDFs in Uwazi, so the content_type argument is informational
         # here (kept on the port signature for symmetry with attachments).
         del content_type
-        ok = self._repo.upload_document_from_bytes(data, shared_id, language or _DEFAULT_LANGUAGE, title)
-        if not ok:
-            logger.warning("document upload failed sharedId={} title={}", shared_id, title)
-        return ok
+
+        def _upload() -> bool:
+            ok = self._repo.upload_document_from_bytes(data, shared_id, language or _DEFAULT_LANGUAGE, title)
+            if not ok:
+                logger.warning("document upload failed sharedId={} title={}", shared_id, title)
+            return ok
+
+        return await asyncio.to_thread(_upload)
 
     @override
     async def upload_attachment(
         self, data: bytes, shared_id: str, language: str | None, title: str, content_type: str
     ) -> bool:
-        ok = self._repo.upload_file_from_bytes(data, shared_id, language or _DEFAULT_LANGUAGE, title, content_type)
-        if not ok:
-            logger.warning("attachment upload failed sharedId={} title={}", shared_id, title)
-        return ok
+        def _upload() -> bool:
+            ok = self._repo.upload_file_from_bytes(data, shared_id, language or _DEFAULT_LANGUAGE, title, content_type)
+            if not ok:
+                logger.warning("attachment upload failed sharedId={} title={}", shared_id, title)
+            return ok
+
+        return await asyncio.to_thread(_upload)
 
     @override
     async def delete_file(self, file_id: str) -> bool:
         # Delegates to uwazi_api's existing DELETE /api/files?_id=... call. The
         # server tears the file row + bytes AND the connections citing the file
         # (see the port's docstring); the caller decides what is safe to delete.
-        ok = self._repo.delete_file(file_id)
-        if not ok:
-            logger.warning("file delete failed file_id={}", file_id)
-        return ok
+        def _delete() -> bool:
+            ok = self._repo.delete_file(file_id)
+            if not ok:
+                logger.warning("file delete failed file_id={}", file_id)
+            return ok
+
+        return await asyncio.to_thread(_delete)

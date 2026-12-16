@@ -136,6 +136,20 @@ class ValidationEvaluationUseCase:
         for index, current_id in enumerate(held_ids):
             pass_records, note = await asyncio.to_thread(self._run_script, script, validation, current_id, ledger)
             current_records = records_in_scope(pass_records, {current_id})
+            if not ledger.exceeded and _retry_with_harness_discovery(current_records):
+                # A generated script may still carry its own population gate
+                # (newest-per-layout / quota / iteration cap). In production
+                # the harness narrows target-template discovery to the
+                # processing scope, so such a gate sees only its scoped
+                # entities; keep the validation pass consistent by retrying
+                # with the same harness-owned discovery scope. Only adopt the
+                # retry when it actually produced a proposal.
+                retry_records, retry_note = await asyncio.to_thread(
+                    self._run_script, script, validation, current_id, ledger, True
+                )
+                retry_current = records_in_scope(retry_records, {current_id})
+                if _has_measured_record(retry_current):
+                    pass_records, current_records, note = retry_records, retry_current, retry_note
             all_records.extend(current_records)
             evidence.update(_skip_evidence(current_records))
             # A `skipped` record IS the script failing to propose a value for a
@@ -201,6 +215,7 @@ class ValidationEvaluationUseCase:
         validation: ValidationSet,
         current_id: str,
         ledger: LlmLedger,
+        scope_discovery: bool = False,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Execute the script for ONE held-out entity, isolated from its peers.
 
@@ -220,6 +235,11 @@ class ValidationEvaluationUseCase:
         Returns ``(records, note)``: ``note`` explains a halted pass (script
         error or exhausted budget), so the current and every unprocessed entity
         carry it on their missing-prediction placeholder rows.
+
+        ``scope_discovery`` retries a pass whose script skipped the entity with
+        its own population gate (newest-per-layout / quota / iteration cap):
+        target-template discovery is narrowed to ``current_id`` exactly as the
+        production planning pass narrows it to the harness processing scope.
         """
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -246,6 +266,8 @@ class ValidationEvaluationUseCase:
                 evaluation_scope={current_id},
                 evaluation_templates=set(validation.template_names),
                 processing_scope={current_id},
+                discovery_scope={current_id} if scope_discovery else None,
+                discovery_templates=set(validation.template_names) if scope_discovery else None,
                 max_read_entities=self._max_read_entities,
             )
             _result, error = run_script_sync(script, namespace)
@@ -279,6 +301,43 @@ def _deny_all_budget() -> LlmBudget:
             output_per_mtok=LLM_PRICE_OUTPUT_PER_MTOK,
         ),
     )
+
+
+#: Stable source-failure skip reasons (the contract's per-entity outcomes).
+#: A skip with a DIFFERENT reason came from the script's own gate and may be
+#: retried with a harness-scoped discovery so isolated validation still scores.
+_SOURCE_SKIP_REASONS: frozenset[str] = frozenset(
+    {
+        "no_document",
+        "no_segmentation",
+        "no_page_1",
+        "no_match",
+        "no_code_in_page_1",
+        "extraction_error",
+    }
+)
+
+
+def _has_measured_record(records: list[dict[str, Any]]) -> bool:
+    """Whether the pass recorded anything other than a skip for this entity (pure)."""
+    return any(str(record.get("op") or "") != SKIPPED_OP for record in records)
+
+
+def _retry_with_harness_discovery(records: list[dict[str, Any]]) -> bool:
+    """Whether a skipped pass should retry with harness-scoped discovery (pure).
+
+    The selected entity is always dispatched by ``processing_scope``, but a
+    generated script can still run its own ``query_entities`` ranking/quota
+    gate before ``for_each_entity`` and skip the isolated held-out entity. A
+    stable source-failure skip (no document, no text, no match, extraction
+    error) is a real per-entity outcome and is never retried. Any other skip
+    reason is a script-side gate; the retry makes target-template discovery
+    see only the current entity, mirroring production's processing scope.
+    """
+    skips = [record for record in records if str(record.get("op") or "") == SKIPPED_OP]
+    if not skips or _has_measured_record(records):
+        return False
+    return all(str(record.get("reason") or "").strip().lower() not in _SOURCE_SKIP_REASONS for record in skips)
 
 
 def _skip_evidence(records: list[dict[str, Any]]) -> dict[str, str]:

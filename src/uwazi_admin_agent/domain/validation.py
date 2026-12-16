@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from uwazi_admin_agent.domain.extraction_eval import MatchPolicy, compare_field, is_blank
 from uwazi_admin_agent.domain.relationship_values import shared_ids_of
 from uwazi_admin_agent.domain.select_values import labels_of
+from uwazi_admin_agent.domain.source_preconditions import SourceLanguagePreconditions
 from uwazi_admin_agent.domain.suggestion import TITLE_PROPERTY
 from uwazi_admin_agent.domain.suggestion_scoring import value_in_language
 
@@ -77,7 +78,7 @@ def split_label_key(key: str) -> tuple[str, str | None]:
     return shared_id, language or None
 
 
-class ValidationConfig(BaseModel):
+class ValidationConfig(SourceLanguagePreconditions):
     """What the wizard chose about validation (intent only; no I/O)."""
 
     model_config = ConfigDict(frozen=True)
@@ -108,22 +109,13 @@ class ValidationConfig(BaseModel):
         ),
     )
     language: str = Field(default="en", description="Entity row the sample and its labels are read in.")
-    input_properties: list[str] = Field(
-        default_factory=list,
-        description=(
-            "The properties the operator DECLARED as inputs (a source metadata property, or the target "
-            "property read to select the empty-valued entities). Anything not listed here is hidden from "
-            "the script's reads when it is also the measured property: a proposal must not be able to "
-            "restate the value the score compares it against."
-        ),
-    )
 
     def resolved_property_name(self) -> str:
         """The store key of the measured property (pure)."""
         return validation_property_name(self.property_name)
 
 
-class ValidationSet(BaseModel):
+class ValidationSet(SourceLanguagePreconditions):
     """A run's frozen holdout: its entities, measured property, and labels."""
 
     model_config = ConfigDict(frozen=True)
@@ -138,14 +130,6 @@ class ValidationSet(BaseModel):
         description="label_key(sharedId, language) -> the expected value at freeze time.",
     )
     mode: ValidationMode = VALIDATION_AUTOMATIC
-    input_properties: list[str] = Field(
-        default_factory=list,
-        description=(
-            "The properties the operator declared as INPUTS when the set was frozen. The measured property "
-            "is hidden from the planning/evaluation reads unless it appears here (see "
-            "``hidden_measured_property``): a proposal computed from the value it replaces cannot be scored."
-        ),
-    )
     selector_explanation: str = Field(
         default="",
         description="The operator's description of how this sample was chosen (custom mode).",

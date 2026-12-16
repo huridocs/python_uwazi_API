@@ -35,6 +35,7 @@ from uwazi_admin_agent.domain.relationship_values import (
     embedded_titles,
     relationship_selection,
     render_relationship,
+    shared_ids_of,
 )
 from uwazi_admin_agent.domain.select_values import MULTISELECT_TYPE, effective_selection, labels_of
 from uwazi_admin_agent.domain.suggestion import (
@@ -494,14 +495,9 @@ def suboperation_row(
     if blocked:
         note = rerun_blocked_reason(sub.op)
     elif sub.is_validation:
-        # The operator asked what "validate" means and how to act on the row.
-        # Name the measurement, then the EXACT control that makes it runnable
-        # ("promote" was a verb with no button behind it).
-        note = (
-            "test-set row — the script's suggestion is compared with the value frozen when the test set was "
-            "created; it is never applied. Open the entity (Edit) and choose “Remove from test set” to make "
-            "it runnable"
-        )
+        # A test-set row's guidance lives in the status note and the entity
+        # window; the row itself carries no extra note.
+        note = ""
     elif revert_selectable and selectable:
         note = "already applied — select it to revert this write"
     elif revert_selectable:
@@ -527,7 +523,6 @@ def suboperation_row(
     )
     if select_type == "relationship":
         selected = relationship_selection(sub.proposed_value, sub.rejected_values, sub.selected_values)
-        chosen = set(selected)
         proposed_ids = relationship_selection(sub.proposed_value, [], None)
         # The PROPOSAL carries bare sharedIds; the entity's CURRENT value carries
         # the titles Uwazi read (``{"value": id, "label": title}``). Merging them
@@ -535,27 +530,46 @@ def suboperation_row(
         # otherwise the operator reads "id-1" beside a "Japan" current value.
         chip_titles = dict(embedded_titles(sub.current_value))
         chip_titles.update({key: title for key, title in (titles or {}).items() if title})
-        decisions = [
-            {"label": render_relationship([shared_id], chip_titles), "accepted": shared_id in chosen}
-            for shared_id in proposed_ids
-        ]
-        # Only values the operator ADDED have no chip (the chips are the
-        # proposal, marked accepted/dropped), so those are the one case the
-        # cell still needs a line of its own.
-        extra_selection = ", ".join(
-            render_relationship([shared_id], chip_titles) for shared_id in selected if shared_id not in set(proposed_ids)
-        )
+        if sub.is_validation:
+            # A test-set row is scored, never edited: a chip is "in green" only
+            # when the proposal is part of the frozen value the score compares
+            # against. The rest are suggestions absent from the frozen value.
+            frozen_ids = set(shared_ids_of(sub.current_value))
+            decisions = [
+                {"label": render_relationship([shared_id], chip_titles), "accepted": shared_id in frozen_ids}
+                for shared_id in proposed_ids
+            ]
+            extra_selection = ""
+        else:
+            chosen = set(selected)
+            decisions = [
+                {"label": render_relationship([shared_id], chip_titles), "accepted": shared_id in chosen}
+                for shared_id in proposed_ids
+            ]
+            # Only values the operator ADDED have no chip (the chips are the
+            # proposal, marked accepted/dropped), so those are the one case the
+            # cell still needs a line of its own.
+            extra_selection = ", ".join(
+                render_relationship([shared_id], chip_titles) for shared_id in selected if shared_id not in set(proposed_ids)
+            )
     else:
         selected = effective_selection(sub.proposed_value, sub.rejected_values, sub.selected_values) if select_type else []
         # One chip per DISTINCT proposed label; accepted == the operator's own
-        # selection, which may add catalog values and drop proposed ones.
+        # selection, which may add catalog values and drop proposed ones. A
+        # validation row has no operator selection: it is compared against the
+        # frozen value instead.
         proposal_labels: list[str] = []
         if select_type:
             for label in labels_of(sub.proposed_value):
                 if label not in proposal_labels:
                     proposal_labels.append(label)
-        decisions = [{"label": label, "accepted": label in selected} for label in proposal_labels]
-        extra_selection = ", ".join(label for label in selected if label not in set(proposal_labels))
+        if sub.is_validation:
+            frozen_labels = set(labels_of(sub.current_value))
+            decisions = [{"label": label, "accepted": label in frozen_labels} for label in proposal_labels]
+            extra_selection = ""
+        else:
+            decisions = [{"label": label, "accepted": label in selected} for label in proposal_labels]
+            extra_selection = ", ".join(label for label in selected if label not in set(proposal_labels))
     context_text = _evidence_text(sub)
     context_highlight = build_context_highlight(context_text, [sub.proposed_value, sub.current_value])
     return {
@@ -620,7 +634,9 @@ def suboperation_row(
         # Multiselect value-level decisions ([] for every other row, so
         # existing payload consumers are unaffected).
         "values": decisions,
-        "has_rejected": any(not decision["accepted"] for decision in decisions),
+        # Acceptance is the operator's selection; on a test-set row a grey chip
+        # means "not in the frozen value", not a rejected proposal.
+        "has_rejected": bool(not sub.is_validation and any(not decision["accepted"] for decision in decisions)),
         # A value the operator ADDED (from the catalog) has no chip of its own;
         # the cell shows it on one line. When the proposal is what will be
         # written, this is empty and nothing repeats the chips.

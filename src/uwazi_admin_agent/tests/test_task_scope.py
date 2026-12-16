@@ -20,7 +20,12 @@ from uwazi_admin_agent.domain.guided_task import (
     task_scope_config_from_answers,
 )
 from uwazi_admin_agent.domain.task_scope import TaskScopeConfig, canonicalize_template_names
-from uwazi_admin_agent.use_cases.task_scope import resolve_task_scope
+from uwazi_admin_agent.use_cases.source_checks import SourcePreconditionChecker, declared_read_languages
+from uwazi_admin_agent.use_cases.task_scope import (
+    TaskScopeDiagnostics,
+    describe_empty_task_scope,
+    resolve_task_scope,
+)
 from uwazi_agent.domain.agent_entity import AgentEntity
 from uwazi_agent.domain.agent_entity_create import AgentEntityCreate
 from uwazi_agent.domain.agent_entity_mutation_result import AgentEntityMutationResult
@@ -29,6 +34,28 @@ from uwazi_agent.domain.agent_entity_summary import AgentEntitySummary
 from uwazi_agent.domain.agent_publish_status import AgentPublishStatus
 from uwazi_agent.domain.agent_search_filter import AgentSearchFilter
 from uwazi_agent.ports.entity_api_port import EntityApiPort
+from uwazi_api.domain.exceptions import SegmentationNotFoundError
+
+
+class _InMemoryRawEntityRepository:
+    def __init__(self, raws: dict[str, dict]) -> None:
+        self._raws = raws
+
+    async def get_raw_by_shared_id(self, shared_id: str, language: str | None = None) -> dict:
+        raw = self._raws.get(shared_id)
+        if raw is None:
+            raise RuntimeError(f"Entity not found for sharedId={shared_id}")
+        return raw
+
+
+class _InMemorySegmentationRepository:
+    def __init__(self, segmentations: dict[str, dict]) -> None:
+        self._segmentations = segmentations
+
+    async def get_by_file_id(self, file_id: str) -> dict:
+        if file_id not in self._segmentations:
+            raise SegmentationNotFoundError(f"no ready segmentation for {file_id}")
+        return self._segmentations[file_id]
 
 
 class InMemoryEntityApi(EntityApiPort):
@@ -315,6 +342,179 @@ def test_a_scope_with_no_template_raises() -> None:
 
     with pytest.raises(ValueError, match="task scope has no template"):
         asyncio.run(resolve_task_scope(api, config, all_template_names=[], entity_dates=WINDOW))
+
+
+def test_task_scope_config_carries_structured_source_and_language_preconditions() -> None:
+    answers = GuidedAnswers(
+        goal=GOAL_FILL,
+        templates=("Document",),
+        sources=("main_pdf", "metadata"),
+        metadata_properties=("judge", "judge "),
+        target_property="states",
+        input_language_mode="specific_fallback",
+        input_languages=("es", "en", "es"),
+        output_language_mode="specific",
+        output_languages=("fr",),
+        entity_scope=SCOPE_FILTER,
+        scope_filter="court is Kigali",
+    )
+
+    config = task_scope_config_from_answers(answers, "fr")
+
+    assert config.sources == ["main_pdf", "metadata"]
+    assert config.input_language_mode == "specific_fallback"
+    assert config.input_languages == ["es", "en"]
+    assert config.output_language_mode == "specific"
+    assert config.output_languages == ["fr"]
+    assert config.input_properties == ["judge"]
+
+
+def test_declared_read_languages_follow_the_input_language_mode() -> None:
+    from uwazi_admin_agent.domain.source_preconditions import SourceLanguagePreconditions
+
+    match = SourceLanguagePreconditions(input_language_mode="match")
+    assert declared_read_languages(match, "fr").preferred == ()
+    assert declared_read_languages(match, "fr").allow_fallback is True
+
+    specific_output = SourceLanguagePreconditions(input_language_mode="match", output_language_mode="specific")
+    assert declared_read_languages(specific_output, "fr").preferred == ("fr",)
+    assert declared_read_languages(specific_output, "fr").allow_fallback is False
+
+    strict = SourceLanguagePreconditions(input_language_mode="specific", input_languages=["es", "en"])
+    assert declared_read_languages(strict, "fr").preferred == ("es", "en")
+    assert declared_read_languages(strict, "fr").allow_fallback is False
+
+    fallback = SourceLanguagePreconditions(input_language_mode="specific_fallback", input_languages=["es"])
+    assert declared_read_languages(fallback, "fr").preferred == ("es",)
+    assert declared_read_languages(fallback, "fr").allow_fallback is True
+
+    any_lang = SourceLanguagePreconditions(input_language_mode="any")
+    assert declared_read_languages(any_lang, "fr").preferred == ()
+    assert declared_read_languages(any_lang, "fr").allow_fallback is True
+
+
+def test_task_scope_filters_entities_without_a_readable_primary_pdf() -> None:
+    api = InMemoryEntityApi([_entity("good"), _entity("bad")])
+    raw_repo = _InMemoryRawEntityRepository(
+        {
+            "good": {"documents": [{"_id": "f-good", "originalname": "a.pdf", "filename": "f-good", "language": "eng"}]},
+            "bad": {"documents": [{"_id": "f-bad", "originalname": "b.pdf", "filename": "f-bad", "language": "eng"}]},
+        }
+    )
+    seg_repo = _InMemorySegmentationRepository({"f-good": {"paragraphs": [{"text": "readable text"}]}})
+    config = TaskScopeConfig(mode="all", template_names=["T"], language="en", sources=["main_pdf"])
+
+    diagnostics = TaskScopeDiagnostics()
+    ids = asyncio.run(
+        resolve_task_scope(
+            api,
+            config,
+            entity_repository=raw_repo,
+            segmentation_repository=seg_repo,
+            diagnostics=diagnostics,
+        )
+    )
+
+    assert ids == ["good"]
+    assert diagnostics.source_skips == 1
+    assert diagnostics.source_reasons["main_pdf: the primary PDF has no ready text segmentation"] == 1
+
+
+def test_empty_scope_error_names_the_source_reason_and_how_to_fix_it() -> None:
+    api = InMemoryEntityApi([_entity("bad")])
+    raw_repo = _InMemoryRawEntityRepository(
+        {"bad": {"documents": [{"_id": "f-bad", "originalname": "b.pdf", "filename": "f-bad", "language": "eng"}]}}
+    )
+    seg_repo = _InMemorySegmentationRepository({})
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["T"],
+        selector_code="result = ['bad']",
+        language="en",
+        sources=["main_pdf"],
+    )
+    diagnostics = TaskScopeDiagnostics()
+
+    ids = asyncio.run(
+        resolve_task_scope(
+            api,
+            config,
+            entity_repository=raw_repo,
+            segmentation_repository=seg_repo,
+            diagnostics=diagnostics,
+        )
+    )
+
+    assert ids == []
+    message = describe_empty_task_scope(config, diagnostics)
+    assert message.startswith("The task's entity scope selected no entities.")
+    assert "1 matched the scope" in message
+    assert "main_pdf: the primary PDF has no ready text segmentation" in message
+    assert "Task settings" in message
+
+
+def test_empty_filter_without_matches_names_the_filter() -> None:
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["T"],
+        scope_filter="court is Kigali",
+        selector_code="result = []",
+        language="en",
+    )
+    diagnostics = TaskScopeDiagnostics(raw_selected=0)
+
+    message = describe_empty_task_scope(config, diagnostics)
+
+    assert "The scope filter selected no entities" in message
+    assert "court is Kigali" in message
+
+
+def test_task_scope_strict_input_language_rejects_a_document_in_another_language() -> None:
+    api = InMemoryEntityApi([_entity("spanish"), _entity("english")])
+    raw_repo = _InMemoryRawEntityRepository(
+        {
+            "spanish": {"documents": [{"_id": "f-es", "originalname": "es.pdf", "filename": "f-es", "language": "spa"}]},
+            "english": {"documents": [{"_id": "f-en", "originalname": "en.pdf", "filename": "f-en", "language": "eng"}]},
+        }
+    )
+    seg_repo = _InMemorySegmentationRepository(
+        {
+            "f-es": {"paragraphs": [{"text": "texto"}]},
+            "f-en": {"paragraphs": [{"text": "text"}]},
+        }
+    )
+    strict = TaskScopeConfig(
+        mode="all",
+        template_names=["T"],
+        language="en",
+        sources=["main_pdf"],
+        input_language_mode="specific",
+        input_languages=["es"],
+    )
+    fallback = strict.model_copy(update={"input_language_mode": "specific_fallback"})
+
+    assert asyncio.run(resolve_task_scope(api, strict, entity_repository=raw_repo, segmentation_repository=seg_repo)) == [
+        "spanish"
+    ]
+    assert asyncio.run(resolve_task_scope(api, fallback, entity_repository=raw_repo, segmentation_repository=seg_repo)) == [
+        "spanish",
+        "english",
+    ]
+
+
+def test_source_checker_requires_declared_metadata_input() -> None:
+    config = TaskScopeConfig(
+        mode="all",
+        template_names=["T"],
+        language="en",
+        sources=["metadata"],
+        input_properties=["judge"],
+        input_language_mode="match",
+    )
+    checker = SourcePreconditionChecker(config, row_language="en")
+
+    assert asyncio.run(checker.accepts("a", {"judge": "Kigali"})) is True
+    assert asyncio.run(checker.accepts("b", {"court": "Kigali"})) is False
 
 
 def test_all_template_names_are_used_when_no_template_was_chosen() -> None:

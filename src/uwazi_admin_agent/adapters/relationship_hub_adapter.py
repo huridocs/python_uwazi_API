@@ -11,6 +11,7 @@ synchronous, matching :class:`UwaziEntityRepository`.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, override
 
@@ -29,6 +30,9 @@ class UwaziRelationshipHubs(RelationshipHubPort):
 
     @override
     async def list_for_entity(self, shared_id: str, language: str | None = None) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._list_for_entity, shared_id, language)
+
+    def _list_for_entity(self, shared_id: str, language: str | None = None) -> list[dict[str, Any]]:
         cookies = {"locale": language} if language else {}
         response = self._client.http.request_adapter.get(
             url=f"{self._client.http.url}/api/entities",
@@ -50,14 +54,14 @@ class UwaziRelationshipHubs(RelationshipHubPort):
         if not row_ids:
             return
         payload = {"delete": [{"_id": row_id} for row_id in row_ids], "save": []}
-        self._post_bulk(payload, language, what=f"delete {len(row_ids)} row(s)")
+        await asyncio.to_thread(self._post_bulk, payload, language, what=f"delete {len(row_ids)} row(s)")
 
     @override
     async def restore_rows(self, rows: list[dict[str, Any]], language: str | None = None) -> None:
         if not rows:
             return
         payload = {"delete": [], "save": hub_groups(rows)}
-        self._post_bulk(payload, language, what=f"restore {len(rows)} row(s)")
+        await asyncio.to_thread(self._post_bulk, payload, language, what=f"restore {len(rows)} row(s)")
 
     def _post_bulk(self, payload: dict[str, Any], language: str | None, *, what: str) -> None:
         cookies = {"locale": language} if language else {}

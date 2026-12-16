@@ -11,6 +11,7 @@ we resolve is the one the entity-save path will read back. Does **not** modify
 
 from __future__ import annotations
 
+import asyncio
 from typing import override
 
 from uwazi_admin_agent.ports.template_property_port import TemplatePropertyLookupPort
@@ -26,6 +27,14 @@ class UwaziTemplatePropertyLookup(TemplatePropertyLookupPort):
 
     @override
     async def find_relationship_property_name(
+        self,
+        template_id: str,
+        relation_type_id: str,
+        content_id: str | None = None,
+    ) -> str | None:
+        return await asyncio.to_thread(self._find_relationship_property_name, template_id, relation_type_id, content_id)
+
+    def _find_relationship_property_name(
         self,
         template_id: str,
         relation_type_id: str,

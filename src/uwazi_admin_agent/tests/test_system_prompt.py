@@ -776,6 +776,24 @@ def test_prompt_treats_an_explicit_entity_limit_as_binding() -> None:
     assert "A limit is NOT a filter" in SYSTEM_PROMPT
 
 
+def test_prompt_forbids_script_side_population_gates_for_fill_tasks() -> None:
+    """The harness owns a fill task's population; the script must not re-select it.
+
+    A generated keywords script built a ``PREFER`` newest-per-layout map and a
+    per-layout quota/``iteration_cap`` guard. In production the harness narrows
+    discovery to its scoped population, but isolated validation evaluates one
+    held-out entity at a time: the gate skipped 9 of 10 held-out entities and
+    scored the run 0. The prompt must make the harness-owned population
+    authoritative over quota/ranking wording in the task text.
+    """
+    assert "HARNESS-OWNED POPULATION" in SYSTEM_PROMPT
+    assert "DO NOT RE-SELECT OR QUOTA-GATE" in SYSTEM_PROMPT
+    assert "`PREFER`/rank map" in SYSTEM_PROMPT
+    assert "iteration_cap" in SYSTEM_PROMPT
+    assert "one held-out entity at a time" in SYSTEM_PROMPT
+    assert "the harness population" in SYSTEM_PROMPT
+
+
 def test_prompt_keeps_a_row_whose_proposed_value_equals_the_current_one() -> None:
     """A matching value is still a proposal row.
 

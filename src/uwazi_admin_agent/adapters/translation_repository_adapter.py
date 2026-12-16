@@ -11,6 +11,7 @@ synchronous, matching :class:`UwaziSegmentationRepository`.
 
 from __future__ import annotations
 
+import asyncio
 from typing import override
 
 from uwazi_admin_agent.domain.text_cache import translation_cache_key
@@ -27,7 +28,13 @@ class UwaziTranslationRepository(TranslationPort):
 
     @override
     async def translate(self, text: str, language_from: str, language_to: str) -> str:
-        return self._client.translations.translate(text, language_from, language_to).text
+        translated = await asyncio.to_thread(
+            self._client.translations.translate,
+            text,
+            language_from,
+            language_to,
+        )
+        return translated.text
 
 
 class CachedTranslationRepository(TranslationPort):

@@ -7,7 +7,15 @@ recommended, and an untouched step submits no test set while an explicit
 choice keeps working.
 """
 
-from uwazi_admin_agent.domain.guided_task import GOAL_CREATE, GOAL_FILL, SCOPE_FILTER, GuidedAnswers
+from uwazi_admin_agent.domain.guided_task import (
+    GOAL_CREATE,
+    GOAL_FILL,
+    INPUT_LANGUAGE_SPECIFIC,
+    OUTPUT_SPECIFIC,
+    SCOPE_FILTER,
+    SOURCE_PDF,
+    GuidedAnswers,
+)
 from uwazi_admin_agent.domain.task_scope import TaskScopeConfig
 from uwazi_admin_agent.drivers.web.app import wizard
 
@@ -47,6 +55,34 @@ def test_an_explicit_automatic_choice_is_still_submitted() -> None:
     assert config.property_name == "summary"
     assert config.template_names == ["Document"]
     assert config.sample_size == 12
+
+
+def test_wizard_validation_config_carries_source_language_preconditions() -> None:
+    state = {
+        "_guided_answers": GuidedAnswers(
+            goal=GOAL_FILL,
+            templates=("Document",),
+            target_property="summary",
+            sources=(SOURCE_PDF,),
+            metadata_properties=("judge",),
+            input_language_mode=INPUT_LANGUAGE_SPECIFIC,
+            input_languages=("es",),
+            output_language_mode=OUTPUT_SPECIFIC,
+            output_languages=("en",),
+        ),
+        "_validation_mode_value": "automatic",
+        "_validation_property_name": "summary",
+    }
+
+    config = wizard._wizard_validation_config(state)
+
+    assert config is not None
+    assert config.sources == ["main_pdf"]
+    assert config.input_language_mode == "specific"
+    assert config.input_languages == ["es"]
+    assert config.output_language_mode == "specific"
+    assert config.output_languages == ["en"]
+    assert config.input_properties == ["judge"]
 
 
 def test_a_non_fill_goal_never_keeps_a_test_set() -> None:

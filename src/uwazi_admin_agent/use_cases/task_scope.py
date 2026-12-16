@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
@@ -43,10 +45,13 @@ from uwazi_admin_agent.domain.validation_selector import (
     selector_entity_dicts,
     selector_shared_ids,
 )
+from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
+from uwazi_admin_agent.ports.segmentation_repository_port import SegmentationRepositoryPort
 from uwazi_admin_agent.use_cases.script_exec_namespace import (
     build_validation_selector_namespace,
     run_script_sync,
 )
+from uwazi_admin_agent.use_cases.source_checks import SourcePreconditionChecker
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 
 
@@ -76,6 +81,29 @@ def _matches_dates(entity: Any, entity_dates: EntityDateScope | None) -> bool:
     if entity_dates is None:
         return True
     return entity_dates.matches(_creation_date(entity))
+
+
+def _entity_metadata(entity: Any) -> dict[str, Any]:
+    """The metadata dict carried by either entity shape (pure)."""
+    if isinstance(entity, dict):
+        metadata = entity.get("metadata")
+    else:
+        metadata = getattr(entity, "metadata", None)
+    return metadata if isinstance(metadata, dict) else {}
+
+
+@dataclass
+class TaskScopeDiagnostics:
+    """Why a task scope resolved to zero entities (counts only, no payloads)."""
+
+    raw_selected: int = 0
+    eligible: int = 0
+    template_skips: int = 0
+    date_skips: int = 0
+    unresolved_skips: int = 0
+    populated_skips: int = 0
+    source_skips: int = 0
+    source_reasons: Counter[str] = field(default_factory=Counter)
 
 
 def _is_blank(value: Any) -> bool:
@@ -180,8 +208,18 @@ async def resolve_task_scope(
     *,
     all_template_names: list[str] | None = None,
     entity_dates: EntityDateScope | None = None,
+    entity_repository: EntityRepositoryPort | None = None,
+    segmentation_repository: SegmentationRepositoryPort | None = None,
+    diagnostics: TaskScopeDiagnostics | None = None,
 ) -> list[str]:
-    """Resolve the sharedIds a fill task's change population covers (in order)."""
+    """Resolve the sharedIds a fill task's change population covers (in order).
+
+    The wizard's declared source and input-language preconditions are enforced
+    here: an entity without the declared readable primary document, uploaded
+    attachment or metadata input in an acceptable language is not part of the
+    population. The script then runs only on entities that can satisfy the
+    declared source instead of recording ``no_segmentation`` for every row.
+    """
     available = [str(name).strip() for name in (all_template_names or []) if str(name).strip()]
     templates = [str(name).strip() for name in config.template_names if str(name).strip()]
     if not templates:
@@ -191,6 +229,12 @@ async def resolve_task_scope(
     if not templates:
         raise ValueError("task scope has no template")
     allowed_templates = {template.casefold() for template in templates}
+    checker = SourcePreconditionChecker(
+        config,
+        row_language=config.language,
+        entity_repository=entity_repository,
+        segmentation_repository=segmentation_repository,
+    )
 
     if config.mode == TASK_SCOPE_ALL:
         ids: list[str] = []
@@ -203,6 +247,16 @@ async def resolve_task_scope(
                 if not shared_id or shared_id in seen:
                     continue
                 if not _matches_dates(entity, entity_dates):
+                    if diagnostics is not None:
+                        diagnostics.date_skips += 1
+                    continue
+                if diagnostics is not None:
+                    diagnostics.eligible += 1
+                reason = await checker.check(shared_id, _entity_metadata(entity), metadata_language=config.language)
+                if reason is not None:
+                    if diagnostics is not None:
+                        diagnostics.source_skips += 1
+                        diagnostics.source_reasons[reason] += 1
                     continue
                 seen.add(shared_id)
                 ids.append(shared_id)
@@ -223,8 +277,20 @@ async def resolve_task_scope(
                 metadata = entity.get("metadata") if isinstance(entity.get("metadata"), dict) else {}
                 value = value_in_language(metadata.get(property_name), config.language)
                 if not _is_blank(value):
+                    if diagnostics is not None:
+                        diagnostics.populated_skips += 1
                     continue
                 if not _matches_dates(entity, entity_dates):
+                    if diagnostics is not None:
+                        diagnostics.date_skips += 1
+                    continue
+                if diagnostics is not None:
+                    diagnostics.eligible += 1
+                reason = await checker.check(shared_id, _entity_metadata(entity), metadata_language=config.language)
+                if reason is not None:
+                    if diagnostics is not None:
+                        diagnostics.source_skips += 1
+                        diagnostics.source_reasons[reason] += 1
                     continue
                 seen.add(shared_id)
                 ids.append(shared_id)
@@ -236,6 +302,8 @@ async def resolve_task_scope(
             raise ValueError("filter task scope has no selector code")
         raw, observed = await asyncio.to_thread(_run_selector, entity_api, code)
         selected = selector_shared_ids(raw)
+        if diagnostics is not None:
+            diagnostics.raw_selected = len(selected)
         by_id: dict[str, Any] = dict(selector_entity_dicts(raw))
         identities: dict[str, tuple[str, Any]] = {}
         for shared_id, entity in by_id.items():
@@ -251,11 +319,25 @@ async def resolve_task_scope(
         for shared_id in selected:
             identity = identities.get(shared_id)
             if identity is None:
+                if diagnostics is not None:
+                    diagnostics.unresolved_skips += 1
                 continue
             template_name, creation_date = identity
             if template_name.casefold() not in allowed_templates:
+                if diagnostics is not None:
+                    diagnostics.template_skips += 1
                 continue
             if entity_dates is not None and not entity_dates.matches(creation_date):
+                if diagnostics is not None:
+                    diagnostics.date_skips += 1
+                continue
+            if diagnostics is not None:
+                diagnostics.eligible += 1
+            reason = await checker.check(shared_id, None, metadata_language=config.language)
+            if reason is not None:
+                if diagnostics is not None:
+                    diagnostics.source_skips += 1
+                    diagnostics.source_reasons[reason] += 1
                 continue
             ids.append(shared_id)
         return ids
@@ -263,4 +345,50 @@ async def resolve_task_scope(
     raise ValueError(f"unknown task scope mode: {config.mode!r}")
 
 
-__all__ = ["resolve_task_scope"]
+def describe_empty_task_scope(config: TaskScopeConfig, diagnostics: TaskScopeDiagnostics) -> str:
+    """An actionable error sentence for an empty resolved task scope (pure)."""
+    prefix = "The task's entity scope selected no entities."
+    if diagnostics.source_skips:
+        matched = diagnostics.eligible
+        lead = (
+            f"{matched} matched the scope but failed the declared source/language preconditions"
+            if matched
+            else "no entity passed the declared source/language preconditions"
+        )
+        reasons = "; ".join(f"{reason} ({count})" for reason, count in diagnostics.source_reasons.most_common(3))
+        return f"{prefix} {lead}: {reasons}. Change the source/language answers in Task settings, or widen the entity scope."
+    if config.mode == TASK_SCOPE_FILTER:
+        if diagnostics.raw_selected == 0:
+            filt = " ".join(config.scope_filter.split())
+            hint = f" ({filt[:120]})" if filt else ""
+            return (
+                f"{prefix} The scope filter selected no entities{hint}. Broaden the filter or check the selected templates."
+            )
+        parts: list[str] = []
+        if diagnostics.template_skips:
+            parts.append(f"{diagnostics.template_skips} were outside the selected templates")
+        if diagnostics.date_skips:
+            parts.append(f"{diagnostics.date_skips} were outside the entity date window")
+        if diagnostics.unresolved_skips:
+            parts.append(f"{diagnostics.unresolved_skips} could not be read from Uwazi")
+        if parts:
+            return f"{prefix} {'; '.join(parts)}."
+        return f"{prefix} Check the entity scope filter and template choices in Task settings."
+    if config.mode == TASK_SCOPE_EMPTY:
+        if diagnostics.populated_skips:
+            return (
+                f"{prefix} The target property {config.target_property!r} is already populated on "
+                f"{diagnostics.populated_skips} matching entities; no entity has it empty."
+            )
+        return f"{prefix} No entity of the selected templates is inside the configured scope."
+    templates = ", ".join(config.template_names) or "the selected templates"
+    if diagnostics.date_skips:
+        return f"{prefix} All {diagnostics.date_skips} candidate entities fall outside the entity date window."
+    return f"{prefix} No entities were found in {templates}."
+
+
+__all__ = [
+    "TaskScopeDiagnostics",
+    "describe_empty_task_scope",
+    "resolve_task_scope",
+]

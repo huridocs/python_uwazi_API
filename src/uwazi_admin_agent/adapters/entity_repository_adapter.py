@@ -10,6 +10,7 @@ In v2 entity discovery for script generation uses ``uwazi_agent``'s
 (``find_touch_set`` is gone — the touch set is CRUD-intercepted, §2.4).
 """
 
+import asyncio
 import json
 from typing import Any, override
 
@@ -29,6 +30,9 @@ class UwaziEntityRepository(EntityRepositoryPort):
 
     @override
     async def get_raw_by_shared_id(self, shared_id: str, language: str | None = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._get_raw_by_shared_id, shared_id, language)
+
+    def _get_raw_by_shared_id(self, shared_id: str, language: str | None = None) -> dict[str, Any]:
         # No omitRelationships: the raw entity carries its `relations` (§8).
         params = {"sharedId": shared_id}
         cookies = {"locale": language} if language else {}
@@ -46,6 +50,9 @@ class UwaziEntityRepository(EntityRepositoryPort):
 
     @override
     async def get_raw_by_internal_id(self, internal_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._get_raw_by_internal_id, internal_id)
+
+    def _get_raw_by_internal_id(self, internal_id: str) -> dict[str, Any]:
         response = self._client.http.request_adapter.get(
             url=f"{self._client.http.url}/api/entities",
             headers=self._client.http.headers,
@@ -71,8 +78,11 @@ class UwaziEntityRepository(EntityRepositoryPort):
         but is absent from the snapshot raw. An empty list is the shape Uwazi
         accepts for "this property holds nothing" across property types.
         """
+        await asyncio.to_thread(self._save_raw, raw)
+
+    def _save_raw(self, raw: dict[str, Any]) -> None:
         language = raw.get("language") or "en"
-        payload = await self._with_explicit_clears(raw, language)
+        payload = self._with_explicit_clears(raw, language)
         response = self._client.http.post_json(
             url=f"{self._client.http.url}/api/entities",
             json=payload,
@@ -103,11 +113,14 @@ class UwaziEntityRepository(EntityRepositoryPort):
         read-merge-write. A failed read refuses the write instead of risking the
         files.
         """
+        await asyncio.to_thread(self._save_raw_properties, payload)
+
+    def _save_raw_properties(self, payload: dict[str, Any]) -> None:
         language = payload.get("language") or "en"
         shared_id = payload.get("sharedId")
         body = dict(payload)
         try:
-            live = await self.get_raw_by_shared_id(shared_id, language)
+            live = self._get_raw_by_shared_id(shared_id, language)
         except RuntimeError as exc:
             raise RuntimeError(
                 f"save_raw_properties refused sharedId={shared_id} language={language}: the current "
@@ -148,6 +161,14 @@ class UwaziEntityRepository(EntityRepositoryPort):
         fallback surfaced. The per-entity fallback retries like every other
         write.
         """
+        return await asyncio.to_thread(self._update_many_properties, shared_ids, metadata, language)
+
+    def _update_many_properties(
+        self,
+        shared_ids: list[str],
+        metadata: dict[str, Any],
+        language: str,
+    ) -> list[str]:
         response = self._client.http.post_json(
             url=f"{self._client.http.url}/api/entities/multipleupdate",
             json={"ids": list(shared_ids), "values": {"metadata": metadata}},
@@ -166,7 +187,7 @@ class UwaziEntityRepository(EntityRepositoryPort):
         logger.debug("bulk properties saved ids={} language={}", len(ids), language)
         return ids
 
-    async def _with_explicit_clears(self, raw: dict[str, Any], language: str) -> dict[str, Any]:
+    def _with_explicit_clears(self, raw: dict[str, Any], language: str) -> dict[str, Any]:
         """Add empty-list entries for keys live now but not in the snapshot raw.
 
         Best-effort: if the current row cannot be read (e.g. this is a
@@ -178,7 +199,7 @@ class UwaziEntityRepository(EntityRepositoryPort):
         if not shared_id:
             return raw
         try:
-            current = await self.get_raw_by_shared_id(shared_id, language)
+            current = self._get_raw_by_shared_id(shared_id, language)
         except Exception as exc:  # noqa: BLE001 — fall back to the plain save
             logger.debug("save_raw: could not read current row for {} ({})", shared_id, exc)
             return raw
@@ -192,6 +213,9 @@ class UwaziEntityRepository(EntityRepositoryPort):
 
     @override
     async def create_raw(self, raw: dict[str, Any]) -> str:
+        return await asyncio.to_thread(self._create_raw, raw)
+
+    def _create_raw(self, raw: dict[str, Any]) -> str:
         # Re-create a deleted entity via the create branch: POST a payload with no
         # sharedId so Uwazi mints a fresh sharedId/_id and restores the data fields
         # (title, template, icon, user, metadata, url-attachments). Returns the new
@@ -216,6 +240,9 @@ class UwaziEntityRepository(EntityRepositoryPort):
 
     @override
     async def delete_by_shared_id(self, shared_id: str) -> None:
+        await asyncio.to_thread(self._delete_by_shared_id, shared_id)
+
+    def _delete_by_shared_id(self, shared_id: str) -> None:
         response = self._client.http.request_adapter.delete(
             url=f"{self._client.http.url}/api/entities",
             headers=self._client.http.headers,

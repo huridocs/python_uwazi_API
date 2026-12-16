@@ -43,6 +43,11 @@ def _config() -> ValidationConfig:
         selector_explanation="the 2024 recommendations",
         shared_ids=["rec-1", "rec-2"],
         language="en",
+        sources=["main_pdf", "metadata"],
+        input_language_mode="specific_fallback",
+        input_languages=["en", "es"],
+        output_language_mode="specific",
+        output_languages=["en"],
         input_properties=["judge"],
     )
 
@@ -115,6 +120,12 @@ def test_a_frozen_set_reproduces_its_recipe_for_a_later_read() -> None:
         shared_ids=["rec-1", "rec-2"],
         labels={label_key("rec-1", "en"): [{"value": "id-1"}]},
         mode=VALIDATION_CUSTOM,
+        sources=["main_pdf", "metadata"],
+        input_language_mode="specific_fallback",
+        input_languages=["en", "es"],
+        output_language_mode="specific",
+        output_languages=["en"],
+        input_properties=["judge"],
         selector_code="result = ['rec-1', 'rec-2']",
         selector_explanation="the 2024 recommendations",
         created_at=NOW,
@@ -127,6 +138,12 @@ def test_a_frozen_set_reproduces_its_recipe_for_a_later_read() -> None:
     assert config.shared_ids == ["rec-1", "rec-2"]
     assert config.selector_code == "result = ['rec-1', 'rec-2']"
     assert config.sample_size == 2
+    assert config.sources == ["main_pdf", "metadata"]
+    assert config.input_language_mode == "specific_fallback"
+    assert config.input_languages == ["en", "es"]
+    assert config.output_language_mode == "specific"
+    assert config.output_languages == ["en"]
+    assert config.input_properties == ["judge"]
 
 
 def test_a_broken_recipe_reads_as_no_recipe() -> None:

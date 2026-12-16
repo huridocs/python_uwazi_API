@@ -55,7 +55,11 @@ from uwazi_admin_agent.use_cases.generation_stages import (
     STAGE_SAVING,
 )
 from uwazi_admin_agent.use_cases.pass_memory import PassMemoryWatchdog, rss_report
-from uwazi_admin_agent.use_cases.task_scope import resolve_task_scope
+from uwazi_admin_agent.use_cases.task_scope import (
+    TaskScopeDiagnostics,
+    describe_empty_task_scope,
+    resolve_task_scope,
+)
 
 from .drift import refresh_baseline_after_run
 from .models import GenerateError, GenerationIncomplete, TableUpdateResult
@@ -282,16 +286,20 @@ async def _create_and_generate(
             all_template_names = [
                 str(name).strip() for name in await scope_runtime.deps.template_api.get_template_names() if str(name).strip()
             ]
+            diagnostics = TaskScopeDiagnostics()
             resolved_scope = await resolve_task_scope(
                 scope_runtime.entity_api,
                 task_scope,
                 all_template_names=all_template_names,
                 entity_dates=entity_dates,
+                entity_repository=scope_runtime.entity_repository,
+                segmentation_repository=scope_runtime.segmentation_repository,
+                diagnostics=diagnostics,
             )
         except Exception as exc:  # noqa: BLE001 — surface a clean creation error
             raise GenerateError(f"Could not build the task's entity scope: {exc}") from exc
         if not resolved_scope:
-            raise GenerateError("The task's entity scope selected no entities.")
+            raise GenerateError(describe_empty_task_scope(task_scope, diagnostics))
     # The holdout is resolved and frozen BEFORE the generation turn: sampling
     # reads the instance once, and from the moment the set exists every
     # authoring read through build_runtime excludes those entities. AFTER the

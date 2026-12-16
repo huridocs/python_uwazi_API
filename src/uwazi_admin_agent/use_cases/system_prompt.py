@@ -202,15 +202,50 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
       `try/except RuntimeError` when you can still produce the values already
       collected.
 
-      AN EXPLICIT LIMIT IN THE PROMPT IS BINDING. When the operator says "only
-      the first 5", "just 5 entities", "start with 2", or any other cap on how
-      many entities this run should cover, the script MUST record changes for at
-      most that many — slice the discovered list (`dicts[:5]`, in the order the
-      search returned) BEFORE the per-entity work. The limit is a scope decision,
-      not a hint: a plan that records 448 rows for a "5 entities" prompt floods
-      the review table and forces the operator to regenerate. Say the applied
-      limit in `result` ("scanned all 448; recorded 5 — the prompt asked for 5").
+      AN EXPLICIT LIMIT IN THE PROMPT IS BINDING — EXCEPT A HARNESS-OWNED
+      POPULATION. When the operator says "only the first 5", "just 5 entities",
+      "start with 2", or any other cap on how many entities this run should
+      cover, the script MUST record changes for at most that many — slice the
+      discovered list (`dicts[:5]`, in the order the search returned) BEFORE the
+      per-entity work. The limit is a scope decision, not a hint: a plan that
+      records 448 rows for a "5 entities" prompt floods the review table and
+      forces the operator to regenerate. Say the applied limit in `result`
+      ("scanned all 448; recorded 5 — the prompt asked for 5").
       A limit is NOT a filter: never invent a filter value to reach a count.
+
+      HARNESS-OWNED POPULATION (FILL TASKS) — DO NOT RE-SELECT OR QUOTA-GATE.
+      For a fill task the harness already resolved the change population from
+      the operator's Task settings (scope selector / date window / source
+      preconditions) BEFORE the script is generated. `for_each_entity` receives
+      that exact population as its processing scope, and the validation pass
+      runs the SAME script on one held-out entity at a time (with non-test
+      entities available as reference data). Therefore a fill task's script MUST
+      be population-agnostic:
+        - NEVER write a selection or quota gate inside the script: no
+          `PREFER`/rank map, no newest-created lookup, no per-layout/group
+          quota, no `layout_done`/attempt counters, no `iteration_cap` skip, and
+          no total-recorded cap check in `handle(entity, read)`.
+        - NEVER pre-discover the target template with `query_entities` /
+          `query_entities_full` just to pick, rank or cap the entities the
+          harness already selected. `for_each_entity` owns discovery and
+          dispatch; call `query_entities_full` only for a genuinely different
+          reference catalog the task needs (e.g. the `KEYWORD` vocabulary).
+        - Treat task text such as "one newest-created entity per layout", "at
+          most N suggestions total", "iteration cap", "UPDATE_SAMPLE_SIZE",
+          "compute the quota guard", "prefer the newest", etc. as a DESCRIPTION
+          of the harness-owned population — NOT as code to implement. The
+          operator's scope settings already enforce it; re-checking it in the
+          script skips valid entities (especially the isolated validation
+          entity) and contradicts the scope.
+        - `handle(entity, read)` processes the ONE entity it is handed and
+          returns its proposal or an honest per-entity skip. Only first-N /
+          per-entity limits explicitly asked for in a WRITE-ONLY/QUERY task
+          (not encoded in a harness scope) are script-side; a `for` loop over
+          one entity's own keywords/pages is fine. A counter or ranking that
+          suppresses an entire entity is not.
+        - If the task text contains both a harness-owned population description
+          and an instruction to compute a quota guard, the harness population
+          wins: follow this rule and omit the guard.
 
       To narrow the search:
         - Inspect the template with `get_templates_by_names` to learn its

@@ -19,6 +19,24 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from uwazi_admin_agent.domain.source_preconditions import (
+    INPUT_LANGUAGE_ANY,
+    INPUT_LANGUAGE_MATCH,
+    INPUT_LANGUAGE_MODES,
+    INPUT_LANGUAGE_SPECIFIC,
+    INPUT_LANGUAGE_SPECIFIC_FALLBACK,
+    OUTPUT_ALL,
+    OUTPUT_LANGUAGE_MODES,
+    OUTPUT_SOURCE,
+    OUTPUT_SPECIFIC,
+    SOURCE_ATTACHMENTS,
+    SOURCE_METADATA,
+    SOURCE_NONE,
+    SOURCE_PDF,
+    SOURCES,
+    SPECIFIC_INPUT_LANGUAGE_MODES,
+    SourceLanguagePreconditions,
+)
 from uwazi_admin_agent.domain.task_scope import TaskScopeConfig
 
 # --- Question vocabularies -------------------------------------------------
@@ -79,34 +97,12 @@ SCOPE_LABELS: dict[str, str] = {
     SCOPE_FILTER: "Entities matching a specific filter or condition",
 }
 
-SOURCE_PDF = "main_pdf"
-SOURCE_ATTACHMENTS = "attachments"
-SOURCE_METADATA = "metadata"
-SOURCE_NONE = "none"
-SOURCES: tuple[str, ...] = (SOURCE_PDF, SOURCE_ATTACHMENTS, SOURCE_METADATA, SOURCE_NONE)
-
 SOURCE_LABELS: dict[str, str] = {
     SOURCE_PDF: "Main PDF(s) (primary attached document)",
     SOURCE_ATTACHMENTS: "Supporting files / attachments",
     SOURCE_METADATA: "Entity metadata properties",
     SOURCE_NONE: "None (the rule is not based on existing entity data)",
 }
-
-INPUT_LANGUAGE_MATCH = "match"
-INPUT_LANGUAGE_SPECIFIC = "specific"
-INPUT_LANGUAGE_SPECIFIC_FALLBACK = "specific_fallback"
-INPUT_LANGUAGE_ANY = "any"
-INPUT_LANGUAGE_MODES: tuple[str, ...] = (
-    INPUT_LANGUAGE_MATCH,
-    INPUT_LANGUAGE_SPECIFIC,
-    INPUT_LANGUAGE_SPECIFIC_FALLBACK,
-    INPUT_LANGUAGE_ANY,
-)
-
-# "specific" is the strict mode: read ONLY the chosen primary language(s) and
-# skip an entity whose content is missing in them. "specific_fallback" is the
-# same primary choice with a fallback to any other populated language.
-SPECIFIC_INPUT_LANGUAGE_MODES: frozenset[str] = frozenset({INPUT_LANGUAGE_SPECIFIC, INPUT_LANGUAGE_SPECIFIC_FALLBACK})
 
 INPUT_LANGUAGE_LABELS: dict[str, str] = {
     INPUT_LANGUAGE_MATCH: (
@@ -130,11 +126,6 @@ FALLBACK_LABELS: dict[str, str] = {
     FALLBACK_BLANK: "Leave the suggestion blank (no change suggested for that entity)",
     FALLBACK_VALUE: "Suggest a specific fallback value",
 }
-
-OUTPUT_ALL = "all"
-OUTPUT_SPECIFIC = "specific"
-OUTPUT_SOURCE = "source"
-OUTPUT_LANGUAGE_MODES: tuple[str, ...] = (OUTPUT_ALL, OUTPUT_SPECIFIC, OUTPUT_SOURCE)
 
 # The wizard offers only SPECIFIC and SOURCE: per-language text extraction is
 # what an operator can plan deliberately. The "all" mode (with the machine
@@ -398,15 +389,53 @@ class GuidedAnswers:
         return self.target_property.strip() if self.goal == GOAL_FILL else ""
 
 
+def source_preconditions_from_answers(answers: GuidedAnswers | None) -> SourceLanguagePreconditions:
+    """The harness-owned source/language boundary for one guided answer set (pure).
+
+    The wizard stores these with BOTH the change scope and the test-set recipe
+    so the harness can reject entities that cannot satisfy the declared source
+    (missing readable primary document, uploaded attachment or metadata value)
+    or the declared input-language mode before spending a generation/planning
+    pass on them.
+    """
+    if answers is None:
+        return SourceLanguagePreconditions()
+    declared = sorted({str(name).strip() for name in getattr(answers, "metadata_properties", ()) or () if str(name).strip()})
+    sources = list(
+        dict.fromkeys(str(source).strip() for source in getattr(answers, "sources", ()) or () if str(source).strip())
+    )
+    input_languages = list(
+        dict.fromkeys(
+            str(language).strip() for language in getattr(answers, "input_languages", ()) or () if str(language).strip()
+        )
+    )
+    output_languages = list(
+        dict.fromkeys(
+            str(language).strip() for language in getattr(answers, "output_languages", ()) or () if str(language).strip()
+        )
+    )
+    return SourceLanguagePreconditions(
+        sources=sources,
+        input_language_mode=str(getattr(answers, "input_language_mode", "") or INPUT_LANGUAGE_MATCH),
+        input_languages=input_languages,
+        output_language_mode=str(getattr(answers, "output_language_mode", "") or OUTPUT_SOURCE),
+        output_languages=output_languages,
+        input_properties=declared,
+    )
+
+
 def task_scope_config_from_answers(answers: GuidedAnswers, language: str = "en") -> TaskScopeConfig:
     """Map the wizard's change-population answers to a :class:`TaskScopeConfig` (pure).
 
     Only the fill flow owns a harness scope: it is the flow with a test set,
     whose population must stay independent from the entities the task changes.
     The filter condition is carried as both the request text and the initial
-    explanation; the selector is compiled later at task creation.
+    explanation; the selector is compiled later at task creation. The declared
+    source and language preconditions travel with the scope so the harness can
+    enforce them while resolving the production population.
     """
     condition = answers.scope_filter.strip() if answers.entity_scope == SCOPE_FILTER else ""
+    preconditions = source_preconditions_from_answers(answers)
     return TaskScopeConfig(
         mode=answers.entity_scope,
         template_names=[str(name).strip() for name in answers.templates if str(name).strip()],
@@ -415,6 +444,7 @@ def task_scope_config_from_answers(answers: GuidedAnswers, language: str = "en")
         scope_filter=condition,
         selector_explanation=condition,
         language=language,
+        **preconditions.model_dump(),
     )
 
 
@@ -980,6 +1010,7 @@ __all__ = [
     "SOURCE_METADATA",
     "SOURCE_NONE",
     "SOURCE_PDF",
+    "source_preconditions_from_answers",
     "WizardLanguage",
     "WizardProperty",
     "WizardSchema",

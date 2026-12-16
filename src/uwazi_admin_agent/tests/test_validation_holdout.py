@@ -190,8 +190,7 @@ def test_the_table_reads_a_test_set_row_and_never_runnable() -> None:
     assert payload["status"] == "mismatch"
     assert payload["runnable"] is False
     assert payload["selectable"] is False
-    assert "test-set row" in payload["note"]
-    assert "Remove from test set" in payload["note"]
+    assert payload["note"] == ""
     assert payload["current_label"] == "Frozen value"
     assert payload["op"] == "update"
 

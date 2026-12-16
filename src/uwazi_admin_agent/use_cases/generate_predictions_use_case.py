@@ -568,7 +568,7 @@ class GeneratePredictionsUseCase:
         #    filter turns such rows into display-only ``matched`` evidence. Both
         #    must run BEFORE the gate can judge.
         rss_report("scan finished, building review rows")
-        types = self._property_types_for(records)
+        types = await asyncio.to_thread(self._property_types_for, records)
         suggestions = records_to_suggestions(run_id, records, property_types=types)
         if is_validation_pass:
             # Every row this pass records is HOLDOUT EVIDENCE, never work: the

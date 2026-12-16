@@ -84,6 +84,18 @@ def test_value_options_labels_are_unique() -> None:
     assert [option["label"] for option in options] == ["Alpha"]
 
 
+def test_value_options_keeps_thousands_of_catalog_labels_searchable() -> None:
+    available = [f"Label {index:04d}" for index in range(2000)]
+    proposed = ["Label 0000", "Label 1999"]
+
+    options = value_options(proposed, [], proposed, available)
+
+    labels = [option["label"] for option in options]
+    assert len(labels) == 2000
+    assert set(labels) == set(available)
+    assert "Label 1500" in labels
+
+
 def test_catalog_labels_collapses_a_grouped_value_to_its_qualified_label() -> None:
     ids = {"A": "u1", "Group: B": "u2", "B": "u2", "C": "u3"}
     assert catalog_labels(ids) == ["A", "Group: B", "C"]

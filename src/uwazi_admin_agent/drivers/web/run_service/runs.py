@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Any
 
 import yaml
 
@@ -14,9 +12,8 @@ from uwazi_admin_agent.adapters.sqlite_feedback_store import SqliteFeedbackStore
 from uwazi_admin_agent.domain.audit_record import AuditRecord, AuditStep
 from uwazi_admin_agent.domain.instance_paths import InstancePaths
 from uwazi_admin_agent.domain.manifest import MigrationManifest
-from uwazi_admin_agent.domain.prompt_feedback import portable_feedback
 from uwazi_admin_agent.domain.run_name import free_copy_name, validate_run_name
-from uwazi_admin_agent.domain.task_export import tasks_csv
+from uwazi_admin_agent.domain.task_export import task_definition_row, tasks_csv
 from uwazi_admin_agent.domain.task_import import ImportedTask
 from uwazi_admin_agent.drivers.runtime import build_audit_log, build_backup_store
 from uwazi_admin_agent.drivers.web import operation_gate
@@ -111,40 +108,22 @@ def export_tasks_csv(
     ``run_ids`` narrows the file to the tasks the operator selected in the
     export modal (the order given); ``None`` exports every run. Reads each
     manifest once (the same store the table reads) so the export is a snapshot
-    taken at the click, not a live join. The columns are the task definition:
-    prompts, entity scope, test-set recipe, entity dates, AI allowance and
-    feedback. Lifecycle state and the custom script-LLM provider are excluded.
+    taken at the click, not a live join. The flat columns are the task
+    definition: prompts, entity scope with its source/language preconditions,
+    test-set recipe, entity dates, AI allowance, custom script-LLM
+    provider/model/base URL (never its key) and feedback. Lifecycle state is
+    excluded.
     """
     store = backup_store or build_backup_store(url)
     feedback = feedback_store or build_feedback_store(url)
-    rows: list[dict[str, Any]] = []
+    rows: list[dict[str, str]] = []
     for run_id in store.list_runs() if run_ids is None else run_ids:
         try:
             manifest = store.load_manifest(run_id)
         except FileNotFoundError:
             continue
         feedback_entries = feedback.list_feedback(manifest.run_id)
-        feedback_cell = (
-            json.dumps(
-                [portable_feedback(entry).model_dump(mode="json") for entry in feedback_entries],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            if feedback_entries
-            else ""
-        )
-        rows.append(
-            {
-                "run_id": manifest.run_id,
-                "prompt": manifest.prompt,
-                "validated_prompt": manifest.validated_prompt,
-                "task_scope": manifest.task_scope,
-                "validation_config": manifest.validation_config,
-                "entity_dates": manifest.entity_dates,
-                "llm_budget": manifest.llm_budget,
-                "feedback": feedback_cell,
-            }
-        )
+        rows.append(task_definition_row(manifest, feedback_entries))
     return tasks_csv(rows)
 
 

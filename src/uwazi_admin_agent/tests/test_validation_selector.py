@@ -32,6 +32,28 @@ from uwazi_admin_agent.use_cases.validation_sampling import resolve_validation_s
 from uwazi_agent.domain.agent_entity import AgentEntity
 from uwazi_agent.domain.agent_entity_search_result import AgentEntitySearchResult
 from uwazi_agent.domain.agent_entity_summary import AgentEntitySummary
+from uwazi_api.domain.exceptions import SegmentationNotFoundError
+
+
+class _InMemoryRawEntityRepository:
+    def __init__(self, raws: dict[str, dict]) -> None:
+        self._raws = raws
+
+    async def get_raw_by_shared_id(self, shared_id: str, language: str | None = None) -> dict:
+        raw = self._raws.get(shared_id)
+        if raw is None:
+            raise RuntimeError(f"Entity not found for sharedId={shared_id}")
+        return raw
+
+
+class _InMemorySegmentationRepository:
+    def __init__(self, segmentations: dict[str, dict]) -> None:
+        self._segmentations = segmentations
+
+    async def get_by_file_id(self, file_id: str) -> dict:
+        if file_id not in self._segmentations:
+            raise SegmentationNotFoundError(f"no ready segmentation for {file_id}")
+        return self._segmentations[file_id]
 
 
 def _result(entities: list[AgentEntity]) -> AgentEntitySearchResult:
@@ -349,3 +371,29 @@ def test_shared_ids_in_text_finds_the_identifiers_an_operator_typed() -> None:
 
     found = shared_ids_in_text("use entities with shared id 6g14bm8ub1a, 9fp3cucotxf")
     assert "6g14bm8ub1a" in found and "9fp3cucotxf" in found
+
+
+def test_validation_sampling_skips_entities_without_the_declared_readable_pdf() -> None:
+    api = _InMemoryEntityApi([_entity("good"), _entity("bad")])
+    raw_repo = _InMemoryRawEntityRepository(
+        {
+            "good": {"documents": [{"_id": "f-good", "originalname": "a.pdf", "filename": "f-good", "language": "eng"}]},
+            "bad": {"documents": [{"_id": "f-bad", "originalname": "b.pdf", "filename": "f-bad", "language": "eng"}]},
+        }
+    )
+    seg_repo = _InMemorySegmentationRepository({"f-good": {"paragraphs": [{"text": "readable"}]}})
+    config = _config("result = ['bad', 'good']", sources=["main_pdf"])
+
+    validation = asyncio.run(
+        resolve_validation_set(
+            api,
+            "run-1",
+            config,
+            entity_repository=raw_repo,
+            segmentation_repository=seg_repo,
+        )
+    )
+
+    assert validation is not None
+    assert validation.shared_ids == ["good"]
+    assert validation.sources == ["main_pdf"]

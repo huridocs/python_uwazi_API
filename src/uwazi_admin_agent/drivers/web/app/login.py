@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from loguru import logger
 from nicegui import ui
 
@@ -171,8 +173,17 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                 else:
                     _set_message(f"Login failed. {failures} failed attempts.", error=True)
 
-            def _attempt(account: str, password: str, token: str | None) -> None:
-                try:
+            submitting = {"busy": False}
+
+            async def _attempt(account: str, password: str, token: str | None) -> None:
+                if submitting["busy"]:
+                    return
+                submitting["busy"] = True
+
+                def _verify() -> None:
+                    # The login handshake is synchronous requests HTTP; run it
+                    # off the event loop so one slow instance cannot freeze the
+                    # whole web UI (and every open tab's websocket).
                     UwaziApiAdapter(
                         user=account,
                         password=password,
@@ -180,6 +191,9 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                         token=token,
                         use_cached_session=False,  # the gate ALWAYS proves the second factor
                     )
+
+                try:
+                    await asyncio.to_thread(_verify)
                 except TwoFactorRequiredError:
                     pending["user"], pending["password"] = account, password
                     if user_input is not None:
@@ -206,6 +220,8 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                 except Exception as exc:  # noqa: BLE001 — surface every validation failure
                     _set_message(f"Login failed: {exc}", error=True)
                     return
+                finally:
+                    submitting["busy"] = False
                 # A successful login clears the account's failure count.
                 GUARD.record_success(instance_url, account)
                 # Credentials live in MEMORY, keyed by a random token stored in
@@ -217,7 +233,9 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                 # login page instead of the dummy page.
                 ui.navigate.to(page_link("/app", instance_url))
 
-            def _submit() -> None:
+            async def _submit() -> None:
+                if submitting["busy"]:
+                    return
                 if pending:
                     # Second step: the password already passed, only the code
                     # travels this time (and is never stored anywhere).
@@ -229,7 +247,7 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                     if len(token) != 6:
                         _set_message("Enter the 6-digit code from your authenticator app.")
                         return
-                    _attempt(account, password, token)
+                    await _attempt(account, password, token)
                     return
 
                 # Never fall back to a default account: an empty submit must not
@@ -246,7 +264,7 @@ def _login_page(instance_url: str, user_param: str = "") -> None:
                 if GUARD.is_blocked(instance_url, account):
                     _set_message(blocked_message(account), error=True)
                     return
-                _attempt(account, password, None)
+                await _attempt(account, password, None)
 
             submit_button = (
                 ui.button("Log in", icon="login", on_click=_submit)

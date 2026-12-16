@@ -28,6 +28,7 @@ from uwazi_admin_agent.domain.guided_task import (
     GOAL_FILL,
     GOALS,
     OUTPUT_SPECIFIC,
+    source_preconditions_from_answers,
     task_scope_config_from_answers,
 )
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmPrice, with_default_backstops
@@ -794,7 +795,7 @@ def _render_validation_fields(state: dict[str, Any]) -> None:
         state["_validation_size"] = ui.number(
             "Max test entities",
             value=state.get("_validation_size_value", 30),
-            min=5,
+            min=1,
             max=200,
             precision=0,
             on_change=lambda event: state.update(_validation_size_value=event.value),
@@ -855,14 +856,16 @@ def _wizard_validation_config(state: dict[str, Any]):
         )
     except Exception:  # noqa: BLE001 — an import failure must not block generation
         return None
+    answers = state.get("_guided_answers")
+    preconditions = source_preconditions_from_answers(answers)
     # The measured-property picker exists ONLY in the fill-a-property flow (see
     # ``_render_test_set_step``); no other goal keeps a test set, whatever a
     # stale widget from a previous render might still carry.
     if _validation_goal(state) != GOAL_FILL:
-        return ValidationConfig(mode=VALIDATION_NONE)
+        return ValidationConfig(mode=VALIDATION_NONE, **preconditions.model_dump())
     mode = str(state.get("_validation_mode_value") or getattr(state.get("_validation_mode"), "value", "none") or "none")
     if mode == VALIDATION_NONE:
-        return ValidationConfig(mode=VALIDATION_NONE)
+        return ValidationConfig(mode=VALIDATION_NONE, **preconditions.model_dump())
     property_widget = state.get("_validation_property")
     raw_value = getattr(property_widget, "value", "") or ""
     # The picker's value is the property NAME; when no picker exists (custom
@@ -870,8 +873,7 @@ def _wizard_validation_config(state: dict[str, Any]):
     # the choice across re-renders of the picker.
     property_name = str(raw_value).strip() or str(state.get("_validation_property_name") or "").strip()
     if not property_name:
-        return ValidationConfig(mode=VALIDATION_NONE)
-    answers = state.get("_guided_answers")
+        return ValidationConfig(mode=VALIDATION_NONE, **preconditions.model_dump())
     templates = _validation_templates(answers)
     size_widget = state.get("_validation_size")
     raw_size = getattr(size_widget, "value", None)
@@ -898,29 +900,12 @@ def _wizard_validation_config(state: dict[str, Any]):
         sample_size=max(1, min(200, size)),
         selector_explanation=explanation,
         language=_wizard_default_language(answers),
-        # What the wizard DECLARED as input. The measured property is hidden from
-        # the script's reads unless it is one of these: "read the property you
-        # are proposing" is only legitimate when the operator asked for it.
-        input_properties=_declared_input_properties(answers, property_name),
+        # Source/language preconditions plus declared metadata inputs travel
+        # with the recipe so sampling can enforce them. The measured property
+        # is not added for the empty scope: reading the value it replaces would
+        # make the score measure "already filled" instead of extraction.
+        **preconditions.model_dump(),
     )
-
-
-def _declared_input_properties(answers: Any, measured_property: str) -> list[str]:
-    """The properties the guided answers declared as INPUTS (pure).
-
-    The source metadata properties the operator checked, and nothing else.
-
-    The target property is deliberately NOT added for the "only entities where
-    it is currently empty" scope: that is a SCOPE, not a permission to read the
-    target. The script's job is to PROPOSE the value, and a validation entity
-    always carries one (an empty one cannot be scored). Letting the empty-scope
-    script read the stored value hid every held-out entity from the scoring pass
-    — it proposed nothing for all of them — and made the score measure whether
-    the entity was already filled rather than whether the extraction is right.
-    """
-    declared = [str(name).strip() for name in getattr(answers, "metadata_properties", ()) or () if str(name).strip()]
-    del measured_property
-    return sorted(set(declared))
 
 
 def _validation_property_type(state: dict[str, Any], name: str) -> str:

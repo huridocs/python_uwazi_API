@@ -53,31 +53,34 @@ class UwaziSegmentationRepository(SegmentationRepositoryPort):
 
     @override
     async def get_by_file_id(self, file_id: str) -> Segmentation:
-        return self._client.files.get_segmentation_by_file_id(file_id)
+        return await asyncio.to_thread(self._client.files.get_segmentation_by_file_id, file_id)
 
     @override
     async def get_by_shared_id(self, shared_id: str, language: str) -> Segmentation:
-        def _configured_languages() -> list[str]:
-            """The instance's configured entity-language keys.
+        def _fetch() -> Segmentation:
+            def _configured_languages() -> list[str]:
+                """The instance's configured entity-language keys.
 
-            ``FileService.get_segmentation`` expects those keys and maps them to
-            document file languages itself (``es``→``spa``). Translating them
-            here as well handed it a code it rejects as unsupported, so a
-            document uploaded in another language was never found on fallback.
-            """
-            return [lang.key for lang in self._client.settings.get_languages() if getattr(lang, "key", "")]
+                ``FileService.get_segmentation`` expects those keys and maps them to
+                document file languages itself (``es``→``spa``). Translating them
+                here as well handed it a code it rejects as unsupported, so a
+                document uploaded in another language was never found on fallback.
+                """
+                return [lang.key for lang in self._client.settings.get_languages() if getattr(lang, "key", "")]
 
-        try:
-            return self._client.files.get_segmentation(shared_id, language)
-        except SegmentationNotFoundError:
-            # The entity may hold its document only in one of the instance's
-            # configured languages (an entity often carries a PDF only in the
-            # language it was uploaded in). Retry the configured languages
-            # instead of failing outright.
-            configured = await asyncio.to_thread(_configured_languages)
-            for candidate in language_candidates(language, configured)[1:]:
-                try:
-                    return self._client.files.get_segmentation(shared_id, candidate)
-                except SegmentationNotFoundError:
-                    continue
-            raise
+            try:
+                return self._client.files.get_segmentation(shared_id, language)
+            except SegmentationNotFoundError:
+                # The entity may hold its document only in one of the instance's
+                # configured languages (an entity often carries a PDF only in the
+                # language it was uploaded in). Retry the configured languages
+                # instead of failing outright.
+                configured = _configured_languages()
+                for candidate in language_candidates(language, configured)[1:]:
+                    try:
+                        return self._client.files.get_segmentation(shared_id, candidate)
+                    except SegmentationNotFoundError:
+                        continue
+                raise
+
+        return await asyncio.to_thread(_fetch)

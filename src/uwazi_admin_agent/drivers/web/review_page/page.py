@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from functools import partial
 from typing import Any
 
@@ -29,9 +30,13 @@ from uwazi_admin_agent.drivers.web.run_service import (
     current_pass,
     get_filter_counts,
     get_run,
+    get_templates,
+    property_labels_for,
+    property_types_for,
 )
 from uwazi_admin_agent.drivers.web.session import (
     bind_client_instance,
+    credentials_for_instance,
     page_instance_url,
     session_is_active,
 )
@@ -50,7 +55,9 @@ from .core import (
     _poll_run_claim,
     _refresh_all,
     _refresh_expand_button,
+    _refresh_filter_counts,
     _refresh_selection_counts,
+    _reload_table,
     _reset_global_selection,
     _revert_from_state,
     _run_from_state,
@@ -395,6 +402,50 @@ def _build_page(run_id: str) -> None:
     # table while the planner was rewriting it.
     ui.timer(1.5, lambda: _poll_run_claim(state))
 
+    # Label/type lookups are cached HTTP reads against Uwazi: load any missing
+    # ones in a worker thread, then repaint the controls and table. The page
+    # itself renders immediately with raw names (the display fallback).
+    credentials = credentials_for_instance(instance)
+    if credentials is not None:
+        background_tasks.create(
+            _warm_review_metadata(state, instance, credentials, context.client),
+            name=f"review metadata {run_id}",
+        )
+
+
+async def _warm_review_metadata(
+    state: dict[str, Any],
+    instance: str,
+    credentials: Any,
+    client: Any,
+) -> None:
+    """Resolve the run templates' property labels/types off the event loop."""
+
+    def _load() -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+        templates = get_templates(instance, state["run_id"])
+        labels = {name: property_labels_for(instance, name, credentials.user, credentials.password) for name in templates}
+        types = {name: property_types_for(instance, name, credentials.user, credentials.password) for name in templates}
+        return labels, types
+
+    try:
+        labels_by_template, types_by_template = await asyncio.to_thread(_load)
+    except Exception:  # noqa: BLE001 — labels/types are display-only
+        return
+    if getattr(client, "is_deleted", False):
+        return
+    state["_template_labels"] = labels_by_template
+    state["_labels"] = _merged_labels(labels_by_template)
+    state["_template_types"] = types_by_template
+    state["_types"] = _merged_types(types_by_template)
+    try:
+        with client:
+            if not session_is_active(instance):
+                return
+            _refresh_filter_counts(state)
+            _reload_table(state)
+    except RuntimeError:
+        return
+
 
 def _top_bar(state: dict[str, Any], run_id: str, detail: Any, instance: str) -> None:
     """The white top bar: service wordmark and breadcrumb, then settings."""
@@ -539,10 +590,10 @@ def _search_bar(state: dict[str, Any]) -> None:
 
 def _filter_bar(state: dict[str, Any]) -> None:
     """The filter row: four labelled selects, Reset and Expand/Collapse all."""
-    labels_by_template = _template_labels(state["run_id"])
+    labels_by_template = _template_labels(state["run_id"], fetch=False)
     state["_template_labels"] = labels_by_template
     state["_labels"] = _merged_labels(labels_by_template)
-    types_by_template = _template_types(state["run_id"])
+    types_by_template = _template_types(state["run_id"], fetch=False)
     state["_template_types"] = types_by_template
     state["_types"] = _merged_types(types_by_template)
     # A single-value dropdown is only useful when it has something to switch

@@ -186,6 +186,8 @@ async def processing_scope_for_run(
         config,
         all_template_names=all_template_names,
         entity_dates=scope_dates,
+        entity_repository=active.entity_repository,
+        segmentation_repository=active.segmentation_repository,
     )
     validation = ValidationStore(_paths(url).runs_path / run_id).load_set()
     if validation is not None:

@@ -10,7 +10,7 @@ from loguru import logger
 from nicegui import background_tasks, context, ui
 
 from uwazi_admin_agent.configuration import REVIEW_PAGE_SIZE
-from uwazi_admin_agent.domain.relationship_values import RELATIONSHIP_TYPE
+from uwazi_admin_agent.domain.relationship_values import RELATIONSHIP_TYPE, shared_ids_of
 from uwazi_admin_agent.domain.suggestion import (
     CREATE_OPS,
     DISPLAY_ONLY_OPS,
@@ -90,6 +90,8 @@ from uwazi_admin_agent.drivers.web.run_service import (
     get_table_update_time,
     preflight_selection,
     refresh_baseline_after_run,
+    relationship_titles_for,
+    relationship_titles_pending,
     restore_ids,
     revert_entities_selection,
     update_table_from_uwazi,
@@ -567,9 +569,9 @@ def _change_table(state: dict[str, Any]) -> None:
                     <span class="sub-value-label">Suggestion</span>
                     <div v-if="c.select_type && ((c.values && c.values.length) || c.extra_selection)" class="sub-values">
                       <q-chip v-for="v in c.values" :key="v.label" dense
-                              :color="v.accepted ? 'green-2' : 'red-2'"
-                              :text-color="v.accepted ? 'green-10' : 'red-10'"
-                              :icon="v.accepted ? 'check' : 'close'">{{ v.label }}</q-chip>
+                              :color="v.accepted ? 'green-2' : (c.is_validation ? 'grey-3' : 'red-2')"
+                              :text-color="v.accepted ? 'green-10' : (c.is_validation ? 'grey-8' : 'red-10')"
+                              :icon="v.accepted ? 'check' : (c.is_validation ? null : 'close')">{{ v.label }}</q-chip>
                       <span v-if="c.extra_selection" class="rec-extra">{{ c.extra_selection }}</span>
                     </div>
                     <div v-else class="sub-value-text sub-proposed" :title="c.proposed_full">
@@ -1093,14 +1095,14 @@ def _sync_now_clicked(state: dict[str, Any]) -> None:
     _update_table_clicked(state)
 
 
-def _edit_sub_clicked(state: dict[str, Any], args: Any) -> None:
+async def _edit_sub_clicked(state: dict[str, Any], args: Any) -> None:
     """Open the entity window AT the suboperation's language, focused on its property."""
     from .entity_window import _open_entity_window
 
     _row, sub = _sub_of(state, args)
     if sub is None or sub.get("is_info") or sub.get("is_display_only"):
         return
-    _open_entity_window(
+    await _open_entity_window(
         state,
         str(sub.get("shared_id") or ""),
         sub.get("lang"),
@@ -1145,7 +1147,7 @@ def _on_table_select(state: dict[str, Any], event: Any) -> None:
     _refresh_selection_counts(state)
 
 
-def _open_entity_row(state: dict[str, Any], row: dict[str, Any]) -> None:
+async def _open_entity_row(state: dict[str, Any], row: dict[str, Any]) -> None:
     """Open the entity window for one operation row (its first written language).
 
     Every row that names an entity opens — including a validation row and a
@@ -1165,9 +1167,9 @@ def _open_entity_row(state: dict[str, Any], row: dict[str, Any]) -> None:
     # A created entity's row is keyed by its placeholder; its language group is
     # the language-independent one (a create writes no per-language row).
     if any(op in CREATE_OPS for op in str(row.get("ops") or "").split(", ") if op):
-        _open_entity_window(state, shared_id, None)
+        await _open_entity_window(state, shared_id, None)
         return
-    _open_entity_window(state, shared_id, languages[0] if languages else None)
+    await _open_entity_window(state, shared_id, languages[0] if languages else None)
 
 
 def _page(state: dict[str, Any], direction: int) -> None:
@@ -1690,7 +1692,7 @@ def _reload_table(state: dict[str, Any]) -> None:
     (read once here, so the table costs no extra request for it).
     """
     from .entity_window import _labels_for_operation, _types_for_operation
-    from .value_pickers import relationship_titles
+    from .value_pickers import relationship_titles, relationship_titles_unwarmed
 
     if state.get("loading"):
         return
@@ -1717,13 +1719,17 @@ def _reload_table(state: dict[str, Any]) -> None:
         # Relationship values store TARGET sharedIds; the table shows titles.
         # One lookup for every relationship row of the page (cached per
         # instance+language), so a page costs at most one batch of id reads.
+        # The render path reads ONLY the cache and warms missing titles in a
+        # worker thread: an HTTP title lookup on the event loop froze the page.
         relationship_rows = [
             sub
             for item in rows
             for sub in item.subs
             if types_for[id(item)].get(sub.property_name or "") == RELATIONSHIP_TYPE
         ]
-        titles = relationship_titles(relationship_rows) if relationship_rows else {}
+        titles = relationship_titles(relationship_rows, fetch=False) if relationship_rows else {}
+        if relationship_rows and relationship_titles_unwarmed(relationship_rows):
+            _schedule_relationship_titles_warm(state, relationship_rows)
         payloads = [
             operation_row(
                 item,
@@ -1953,13 +1959,16 @@ async def _revert_selected(state: dict[str, Any], entities: list[str], client: A
         return
     try:
         try:
-            outcome = await revert_entities_selection(
-                state["instance_url"],
-                state["run_id"],
-                [(sid, None) for sid in entities],
-                credentials.user,
-                credentials.password,
-                progress=state["_progress"],
+            outcome = await asyncio.to_thread(
+                asyncio.run,
+                revert_entities_selection(
+                    state["instance_url"],
+                    state["run_id"],
+                    [(sid, None) for sid in entities],
+                    credentials.user,
+                    credentials.password,
+                    progress=state["_progress"],
+                ),
             )
             with client:
                 ui.notify(
@@ -1982,6 +1991,68 @@ async def _revert_selected(state: dict[str, Any], entities: list[str], client: A
             _clear_checked(state)
             _refresh_all(state)
             _refresh_entity_window(state)
+
+
+def _schedule_relationship_titles_warm(state: dict[str, Any], rows: list[Suggestion]) -> None:
+    """Warm relationship titles for the current page on a worker thread."""
+    if state.get("_titles_warming"):
+        return
+    ids: list[str] = []
+    for suggestion in rows:
+        for value in (suggestion.proposed_value, suggestion.current_value, suggestion.selected_values):
+            for shared_id in shared_ids_of(value):
+                if shared_id not in ids:
+                    ids.append(shared_id)
+    if not ids:
+        return
+    instance = page_instance_url()
+    credentials = credentials_for_instance(instance)
+    if credentials is None:
+        return
+    language = next((suggestion.language for suggestion in rows if suggestion.language), None)
+    if not relationship_titles_pending(instance, ids, language):
+        return
+    try:
+        client = context.client
+    except RuntimeError:
+        return
+    state["_titles_warming"] = True
+    background_tasks.create(
+        _load_relationship_titles(state, instance, credentials, ids, language, client),
+        name="relationship titles",
+    )
+
+
+async def _load_relationship_titles(
+    state: dict[str, Any],
+    instance: str,
+    credentials: Any,
+    ids: list[str],
+    language: str | None,
+    client: Any,
+) -> None:
+    try:
+        await asyncio.to_thread(
+            relationship_titles_for,
+            instance,
+            ids,
+            credentials.user,
+            credentials.password,
+            language,
+        )
+    except Exception:  # noqa: BLE001 — titles are display-only
+        logger.exception("could not warm relationship titles")
+    finally:
+        state["_titles_warming"] = False
+    if getattr(client, "is_deleted", False):
+        return
+    try:
+        with client:
+            if state.get("instance_url") != instance:
+                return
+            _reload_table(state)
+    except RuntimeError:
+        logger.debug("client gone before title repaint")
 
 
 def _revert_sub_clicked(state: dict[str, Any], args: Any) -> None:
@@ -2844,8 +2915,9 @@ async def _update_table_now(state: dict[str, Any], client: Any) -> None:
             # The BANNER reports the sync; the small "last synced" line keeps
             # its previous value instead of flashing a second syncing message.
             _apply_drift_state(state, None, syncing=True)
-        result = await update_table_from_uwazi(
-            state["instance_url"], state["run_id"], credentials.user, credentials.password
+        result = await asyncio.to_thread(
+            asyncio.run,
+            update_table_from_uwazi(state["instance_url"], state["run_id"], credentials.user, credentials.password),
         )
         updated = get_drift_state(state["instance_url"], state["run_id"])
         if getattr(client, "is_deleted", False):

@@ -174,6 +174,38 @@ def test_other_test_entities_are_never_visible_to_a_peers_pass() -> None:
     assert rows["D"].proposed_value == ["C", "D"]
 
 
+def test_a_script_with_its_own_newest_gate_still_scores_the_held_out_entity() -> None:
+    """The harness-scoped retry rescues a script that re-selects the population."""
+    api = InMemoryEntityApi(
+        [
+            _entity("B", created="2024-05-01", metadata={"states": ["old"], "document_type": ["x"]}),
+            _entity("C", created="2025-05-01", metadata={"states": ["old"], "document_type": ["x"]}),
+        ]
+    )
+    validation = _validation(["B"])
+    script = (
+        "def handle(entity, read):\n"
+        "    if entity.get('shared_id') != PREFER:\n"
+        "        return {'skip': 'iteration_cap', 'detail': 'waiting for newest reference'}\n"
+        "    return {'metadata': {'states': ['proposed']}}\n"
+        "\n"
+        "found = query_entities(mode='by_filter', template_name='T',\n"
+        "                       filters=[{'property_name': 'document_type', 'values': ['x']}], limit=3)\n"
+        "best = None\n"
+        "for example in found.examples:\n"
+        "    if example.get('shared_id') and (best is None or str(example.get('creation_date') or '') > best[0]):\n"
+        "        best = (str(example.get('creation_date') or ''), example.get('shared_id'))\n"
+        "PREFER = best[1] if best else None\n"
+        "for_each_entity(handle, template_name='T')\n"
+    )
+    use_case = ValidationEvaluationUseCase(entity_api=api, entity_repository=None, file_repository=None)
+
+    asyncio.run(use_case.evaluate(script, validation))
+
+    assert use_case.last_rows is not None
+    assert [(row.shared_id, row.proposed_value) for row in use_case.last_rows] == [("B", ["proposed"])]
+
+
 def test_a_test_entity_outside_the_manifest_date_window_still_scores() -> None:
     """Validation evaluation has no task date-scope filter."""
     api = InMemoryEntityApi([_entity("B", created="2022-05-01")])

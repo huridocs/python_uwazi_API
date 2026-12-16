@@ -59,48 +59,87 @@ def test_tasks_csv_quotes_a_multiline_prompt_into_one_cell() -> None:
     text = tasks_csv(
         [
             {
-                "run_id": "run-1",
+                "task_name": "run-1",
                 "prompt": "line one\nline two",
                 "validated_prompt": "line one\nline two, clarified",
-                "task_scope": {"mode": "filter", "scope_filter": "court is Kigali"},
+                "scope_mode": "filter",
+                "scope_filter": "court is Kigali",
+                "scope_selector_code": "result = ['rec-1']",
             }
         ]
     )
 
     rows = list(csv.DictReader(io.StringIO(text)))
     assert len(rows) == 1
-    assert rows[0]["run_id"] == "run-1"
+    assert rows[0]["task_name"] == "run-1"
     assert rows[0]["prompt"] == "line one\nline two"
     assert rows[0]["validated_prompt"] == "line one\nline two, clarified"
-    assert rows[0]["task_scope"] == '{"mode":"filter","scope_filter":"court is Kigali"}'
+    assert rows[0]["scope_mode"] == "filter"
+    assert rows[0]["scope_filter"] == "court is Kigali"
+    assert rows[0]["scope_selector_code"] == "result = ['rec-1']"
     # Missing keys are empty cells, never a shifted row.
-    assert rows[0]["llm_budget"] == ""
+    assert rows[0]["scope_language"] == ""
 
 
 def test_tasks_csv_header_is_the_export_contract() -> None:
-    header = tasks_csv([]).strip().split(",")
-    assert header == [f'"{column}"' for column in EXPORT_COLUMNS]
+    header = next(csv.reader(io.StringIO(tasks_csv([]))))
+    assert tuple(header) == EXPORT_COLUMNS
     assert "prompt" in EXPORT_COLUMNS and "validated_prompt" in EXPORT_COLUMNS
-    for column in ("task_scope", "validation_config", "entity_dates", "llm_budget", "feedback"):
+    assert "task_name" in EXPORT_COLUMNS and "format_version" in EXPORT_COLUMNS
+    for column in (
+        "scope_mode",
+        "scope_templates",
+        "scope_language",
+        "scope_sources",
+        "test_set_mode",
+        "test_set_language",
+        "test_set_sources",
+        "created_from",
+        "created_to",
+        "ai_max_cost",
+        "script_llm_provider",
+        "feedback",
+    ):
         assert column in EXPORT_COLUMNS
-    for column in ("status", "created_at", "last_executed_at", "modified", "deleted", "created", "rewired", "error"):
+    for column in (
+        "run_id",
+        "status",
+        "created_at",
+        "last_executed_at",
+        "modified",
+        "deleted",
+        "created",
+        "rewired",
+        "error",
+        "task_scope",
+        "validation_config",
+        "test_set_config",
+        "entity_dates",
+        "llm_budget",
+    ):
         assert column not in EXPORT_COLUMNS
     assert "script_llm" not in EXPORT_COLUMNS
 
 
-def test_tasks_csv_renders_models_and_dicts_as_json_and_none_as_empty() -> None:
+def test_tasks_csv_writes_flat_scalar_cells_without_json_objects() -> None:
     text = tasks_csv(
         [
             {
-                "run_id": "r",
-                "entity_dates": {"created_from": "2026-01-01", "created_to": "2026-01-31"},
-                "llm_budget": None,
+                "task_name": "r",
+                "scope_templates": "Recommendation; Case",
+                "created_from": "2026-01-01",
+                "test_set_sample_size": "7",
+                "ai_max_cost": "2.5",
+                "scope_language": "",
             }
         ]
     )
     row = next(csv.DictReader(io.StringIO(text)))
-    assert row["entity_dates"] == '{"created_from":"2026-01-01","created_to":"2026-01-31"}'
-    assert row["llm_budget"] == ""
+    assert row["created_from"] == "2026-01-01"
+    assert row["test_set_sample_size"] == "7"
+    assert row["ai_max_cost"] == "2.5"
+    assert row["scope_templates"] == "Recommendation; Case"
+    assert row["scope_selector_code"] == ""
 
 
 # --- multiple corrections -----------------------------------------------------
