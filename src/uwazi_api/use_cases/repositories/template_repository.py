@@ -116,5 +116,5 @@ class TemplateRepository:
         return prop
 
     def ensure_property_filterable(self, prop, prop_name: str) -> None:
-        if not prop.filter:
+        if not prop.is_filterable:
             raise SearchError(f"Property '{prop_name}' is not filterable")

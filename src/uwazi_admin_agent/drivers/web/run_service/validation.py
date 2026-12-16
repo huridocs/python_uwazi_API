@@ -27,6 +27,7 @@ from uwazi_admin_agent.domain.validation import (
     ValidationScore,
     ValidationSet,
     split_label_key,
+    validation_property_name,
     validation_state,
 )
 from uwazi_admin_agent.drivers.runtime import build_backup_store, build_runtime
@@ -366,6 +367,64 @@ def validation_config_from_set(validation: ValidationSet | None) -> ValidationCo
     )
 
 
+def validation_recipe_needs_rebuild(
+    config: ValidationConfig | None,
+    validation: ValidationSet | None,
+) -> bool:
+    """Whether a stored test-set recipe now asks for a different frozen set (pure).
+
+    The manifest's recipe is the task's CURRENT test-set definition; the frozen
+    ``validation.yaml`` is the last set that recipe produced. Editing the
+    custom test-set text clears ``selector_code``/``shared_ids`` on the recipe
+    (``update_validation_config_text``) while the frozen members are kept so
+    the running score stays comparable — until the next regeneration re-authors
+    the selector and re-samples from the new description. Comparing the
+    selection-defining fields catches that edit (and any other recipe change)
+    without re-sampling on every unaffected regeneration: a recipe freshly
+    built by ``build_validation_set`` is stored via
+    ``validation_config_from_set`` so its fields equal the frozen set's.
+
+    Categories:
+    - no recipe -> never rebuild;
+    - no frozen set yet + a scoreable recipe -> build it;
+    - an existing set whose measured selection fields differ -> rebuild.
+    """
+    if config is None:
+        return False
+    if validation is None:
+        return config.mode in ("automatic", "custom") and bool(config.property_name.strip())
+    if config.mode != validation.mode:
+        return True
+    if validation_property_name(config.property_name) != validation.property_name:
+        return True
+    if (config.property_type or "").strip().lower() != (validation.property_type or "").strip().lower():
+        return True
+    if [name.strip() for name in config.template_names if name.strip()] != [
+        name.strip() for name in validation.template_names if name.strip()
+    ]:
+        return True
+    if (config.selector_code or "").strip() != (validation.selector_code or "").strip():
+        return True
+    if (config.selector_explanation or "").strip() != (validation.selector_explanation or "").strip():
+        return True
+    if [sid.strip() for sid in config.shared_ids if sid.strip()] != [
+        sid.strip() for sid in validation.shared_ids if sid.strip()
+    ]:
+        return True
+    if validation.labels and config.language and config.language != validation_language(validation):
+        return True
+    return False
+
+
+def validation_language(validation: ValidationSet) -> str:
+    """The language row a frozen validation set was labelled in (pure)."""
+    for key in validation.labels:
+        _shared_id, language = split_label_key(key)
+        if language:
+            return language
+    return "en"
+
+
 def validation_config_to_dict(config: ValidationConfig | None) -> dict[str, Any] | None:
     """One config as a JSON-ready dict for the manifest (pure).
 
@@ -437,10 +496,11 @@ def update_validation_config_text(
     """Persist edited operator text used to pick this task's test set.
 
     Only a custom test set has an editable text. The compiled selector and the
-    shared ids are dropped from the manifest recipe so the next prepare/retry
-    re-authors and re-samples from the new text. A frozen ``validation.yaml``
-    keeps its members (the running score stays comparable) and records the new
-    explanation. The manifest recipe is what export/copy carry.
+    shared ids are dropped from the manifest recipe so the next prepare, retry
+    or chat regeneration re-authors and re-samples from the new text. Until
+    that pass, a frozen ``validation.yaml`` keeps its members (the running
+    score stays comparable) and records the new explanation. The manifest
+    recipe is what export/copy carry.
     """
     run_id = validate_run_name(run_id)
     store = backup_store or build_backup_store(url)
@@ -489,6 +549,8 @@ __all__ = [
     "validation_config_from_set",
     "update_validation_config_text",
     "validation_config_to_dict",
+    "validation_language",
+    "validation_recipe_needs_rebuild",
     "validation_store",
     "validation_summary",
 ]

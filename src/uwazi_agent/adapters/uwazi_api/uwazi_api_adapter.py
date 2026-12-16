@@ -372,7 +372,11 @@ class UwaziApiAdapter(
         filters: list[AgentSearchFilter],
     ) -> None:
         """Raise ``PropertyNotFilterableError`` if any filter targets a property
-        that is not flagged ``useAsFilter`` on the template.
+        that is not filterable on the template.
+
+        Internal date properties (``creationDate`` / ``editDate``) have no
+        ``useAsFilter`` flag but are always filterable; ``PropertySchema``
+        exposes both rules through ``is_filterable``.
 
         Runs as a synchronous helper inside the adapter's own worker thread
         (the whole ``search_entities_by_filter`` body is wrapped in
@@ -385,11 +389,11 @@ class UwaziApiAdapter(
         if template is None:
             return
         all_props = list(template.properties) + list(template.common_properties)
-        filterable = {p.name for p in all_props if p.filter}
+        filterable = {p.name for p in all_props if p.is_filterable}
         prop_by_name = {p.name: p for p in all_props}
         for f in filters:
             prop = prop_by_name.get(f.property_name)
-            if prop is not None and not prop.filter:
+            if prop is not None and not prop.is_filterable:
                 raise PropertyNotFilterableError(
                     property_name=f.property_name,
                     template_name=template_name,

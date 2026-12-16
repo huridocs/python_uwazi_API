@@ -77,3 +77,17 @@ class PropertySchema(BaseModel):
         if isinstance(data, dict) and "style" in data:
             data = {**data, "style": _coerce_property_style(data["style"])}
         return data
+
+    @property
+    def is_filterable(self) -> bool:
+        """Whether search filters may target this property.
+
+        Uwazi's internal date properties (``creationDate`` / ``editDate``) are
+        common properties with no ``useAsFilter`` flag, yet the search API
+        filters on them like any custom filterable property. Treating them as
+        non-filterable made every "added/modified since …" selector fail even
+        though the schema prompt (correctly) advertises them as filterable.
+        """
+        if self.filter:
+            return True
+        return self.isCommonProperty and self.name in {"creationDate", "editDate"}

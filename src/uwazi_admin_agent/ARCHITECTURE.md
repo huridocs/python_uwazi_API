@@ -102,6 +102,17 @@ frozen label as their current value AND the comparison verdict (`match` /
 `mismatch`) as their status, so the operator can judge each suggestion against
 the value the score measures.
 
+The review page's Task settings dialogs edit the other two operator-authored
+selection texts: the custom entity-set filter (`TaskScopeConfig.scope_filter`)
+and the custom test-set description (`ValidationConfig.selector_explanation`).
+The next chat regeneration applies both: a cleared scope selector is authored
+from the new filter before the planning pass resolves its population, and a
+test-set recipe that differs from the frozen `validation.yaml` rebuilds the
+holdout from the new description BEFORE the authoring turn — so the new test
+entities are hidden from generation and planning, `manifest.validation_config`
+records the rebuilt selector/shared ids, and the production/validation rows are
+reconciled and re-scored against the new set.
+
 ## Task settings a retry carries
 
 The wizard's two task-level decisions — the script-LLM allowance and the test-set
@@ -301,6 +312,10 @@ from the deterministic script E2E tier:
   that must skip missing documents instead of losing entities.
 - `tests/test_real_model_tolerance_e2e.py` — repeated live-model authoring
   trials plus prompt-injection and hallucinated-property safety scenarios.
+- `tests/test_real_prompt_mutations_e2e.py` — live prompt-improvement chat
+  mutations (repeated extraction-logic changes, custom entity-scope changes,
+  custom test-set rebuilds) and durable storage of the whole prompt context
+  (manifest, thread messages/versions, reconstructed chat, CSV export).
 
 Run it with `just real_test` (selects `-m real`). Tunables:
 `REAL_TEST_BUDGET_SECONDS` (2700), `REAL_TEST_LLM_TIMEOUT_SECONDS` (420),

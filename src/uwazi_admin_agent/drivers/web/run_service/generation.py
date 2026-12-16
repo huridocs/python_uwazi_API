@@ -667,7 +667,17 @@ async def generate_predictions(
         llm_cache=runtime.file_cache,
     )
     if shared_ids is None:
-        scope_ids = await processing_scope_for_run(url, run_id, user, password, runtime=runtime)
+        # A chat regeneration can change the Date-created window; the pass must
+        # resolve the harness scope against the SAME window as the script, or a
+        # newly widened window keeps only the old manifest's entities.
+        scope_ids = await processing_scope_for_run(
+            url,
+            run_id,
+            user,
+            password,
+            runtime=runtime,
+            entity_dates=entity_dates_override,
+        )
         processing_scope = sorted(scope_ids) if scope_ids is not None else None
     else:
         processing_scope = None
@@ -738,27 +748,67 @@ async def regenerate_from_chat(
 
     Returns the reconciliation summary. Errors propagate: the caller shows them.
     """
+    from .validation import (
+        build_validation_set,
+        validation_config_from_dict,
+        validation_config_from_set,
+        validation_config_to_dict,
+        validation_recipe_needs_rebuild,
+        validation_store,
+    )
     from .validation import holdout_ids as run_holdout_ids
 
     feedback_store = build_feedback_store(url)
     if feedback_store.get_thread(thread_id) is None:
         raise GenerateError("The prompt conversation could not be found.")
     history = feedback_store.list_messages(thread_id)
-    runtime = build_runtime(
-        user=user,
-        password=password,
-        url=url,
-        holdout_ids=run_holdout_ids(url, run_id) or None,
-    )
-    manifest = runtime.backup_store.load_manifest(run_id)
+    backup_store = build_backup_store(url)
+    manifest = backup_store.load_manifest(run_id)
     run_path = _paths(url).runs_path / run_id
+    manifest_dirty = False
     task_scope = task_scope_from_dict(manifest.task_scope)
     if task_scope is not None and task_scope.mode == TASK_SCOPE_FILTER and not task_scope.selector_code.strip():
         # The operator edited the entities-set text after creation: author the
         # selector from the new text before the planning pass resolves the scope.
         task_scope = await compile_task_scope(task_scope, user=user, password=password, url=url)
         manifest.task_scope = task_scope_to_dict(task_scope)
-        runtime.backup_store.save_manifest(run_id, manifest)
+        manifest_dirty = True
+    # The operator may also have edited the test-set recipe (its custom
+    # description) after creation. The frozen set keeps its old members until
+    # a regeneration builds the new one; rebuild it BEFORE the authoring turn
+    # so the NEW holdout is hidden from the generation tools and the planning
+    # pass.
+    recipe = validation_config_from_dict(manifest.validation_config)
+    if validation_recipe_needs_rebuild(recipe, validation_store(url, run_id).load_set()):
+        assert recipe is not None  # the pure check only asks to rebuild a present recipe
+        try:
+            rebuilt = await build_validation_set(url, run_id, recipe, user, password)
+        except Exception as exc:  # noqa: BLE001 — surface an operator-actionable error
+            raise GenerateError(f"Could not rebuild the test set: {exc}") from exc
+        if rebuilt is not None:
+            manifest.validation_config = validation_config_to_dict(validation_config_from_set(rebuilt) or recipe)
+            logger.info("rebuilt validation set run={} entities={}", run_id, len(rebuilt.shared_ids))
+        else:
+            # The edited recipe selects nothing scoreable: keeping the OLD
+            # frozen members would silently score a population nobody asked for.
+            set_store = validation_store(url, run_id)
+            set_store.set_path.unlink(missing_ok=True)
+            set_store.clear_score()
+            build_suggestion_store(url).replace_validation_rows(run_id, [])
+            manifest.validation_config = validation_config_to_dict(recipe)
+            logger.warning(
+                "test-set recipe change for run={} selected no entities; dropped the previous set",
+                run_id,
+            )
+        manifest_dirty = True
+    if manifest_dirty:
+        backup_store.save_manifest(run_id, manifest)
+    runtime = build_runtime(
+        user=user,
+        password=password,
+        url=url,
+        holdout_ids=run_holdout_ids(url, run_id) or None,
+    )
     final_prompt = build_final_prompt_from_chat(history)
     # A chat request can change the Date created window in prose. Recover the
     # LAST stated window and use it for this pass (and persist it below), or

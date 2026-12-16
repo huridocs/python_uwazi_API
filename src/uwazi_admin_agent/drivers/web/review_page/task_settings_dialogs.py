@@ -120,7 +120,7 @@ def test_set_dialog(run_id: str) -> None:
                 )
                 ui.label(
                     "Saving updates the task recipe and the stored explanation; the existing frozen test set keeps "
-                    "its members until a new test set is built."
+                    "its members until the task is regenerated or prepared."
                 ).classes("text-caption text-grey-7")
             elif config is not None:
                 ui.label("This test set uses no editable custom text.").classes("text-caption text-grey-7")

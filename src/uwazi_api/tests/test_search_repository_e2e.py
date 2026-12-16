@@ -224,11 +224,11 @@ class TestSearchRepositoryE2E:
         assert isinstance(entities, list)
 
     def test_12_search_by_filter_invalid_property_raises_error(self):
-        """Test search_by_filter() raises error for non-filterable property."""
+        """Test search_by_filter() raises error for a non-filterable property."""
         from uwazi_api.domain.exceptions import SearchError
 
         filters = SearchFilters()
-        filters.add("creationDate", DateRange(from_=datetime.now().date()))
+        filters.add("title", SelectFilter(values=["anything"]))
         with pytest.raises(SearchError, match="not filterable"):
             self.search_repo.search_by_filter(
                 filters=filters, template_name=self.filter_template_name, start_from=0, batch_size=10
