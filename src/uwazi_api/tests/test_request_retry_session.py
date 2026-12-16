@@ -60,6 +60,22 @@ def test_post_json_routes_retries_per_call() -> None:
         client.request_adapter.close()
 
 
+def test_zero_retry_session_carries_the_login_cookie_jar() -> None:
+    """The bulk ``multipleupdate`` call must authenticate like every other call.
+
+    The login/cached session cookie is stored in ``request_adapter.cookies``.
+    The zero-retry twin used to keep its own empty jar, so the bulk write sent
+    no ``connect.sid`` and Uwazi answered 401 on every batch.
+    """
+    client = HttpClientAdapter(url="http://localhost:3000")
+    try:
+        client.request_adapter.cookies.set("connect.sid", "s%3Aabc.def")
+        assert client.fast_adapter.cookies.get("connect.sid") == "s%3Aabc.def"
+    finally:
+        client.fast_adapter.close()
+        client.request_adapter.close()
+
+
 def test_default_timeout_is_injected_when_the_caller_sets_none() -> None:
     assert with_default_timeout({})["timeout"] == DEFAULT_TIMEOUT
 

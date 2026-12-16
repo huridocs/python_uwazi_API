@@ -63,6 +63,11 @@ class HttpClientAdapter(HttpClientPort):
         # the maintenance-grade retry package (10 retries, backoff up to 120 s)
         # a bad payload stalled the caller for ~10 minutes of silent retries.
         self.fast_adapter = requests_retry_session(retries=0)
+        # The no-retry twin must authenticate exactly like the main session.
+        # Login/cached `connect.sid` cookies live in `request_adapter.cookies`,
+        # so leaving the twin with its own empty jar made every `retries=False`
+        # call (the bulk `multipleupdate` write) answer 401 Unauthorized.
+        self.fast_adapter.cookies = self.request_adapter.cookies
         self.headers = {
             "X-Requested-With": "XMLHttpRequest",
             "Content-Type": "application/json",
