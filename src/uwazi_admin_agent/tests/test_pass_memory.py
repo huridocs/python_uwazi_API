@@ -77,13 +77,13 @@ def test_growth_budget_is_relative_to_the_worker_baseline() -> None:
 
     try:
         configure_pass_memory_budget(baseline_mb=100, growth_mb=50)
-        assert pass_memory_limit_mb() == min(100 + 50, 2048)
+        assert pass_memory_limit_mb() == min(100 + 50, 3584)
         # A huge growth allowance still cannot exceed the absolute host ceiling.
         configure_pass_memory_budget(baseline_mb=100, growth_mb=100_000)
-        assert pass_memory_limit_mb() == 2048
+        assert pass_memory_limit_mb() == 3584
         # 0 disables only the growth bound; the absolute ceiling still applies.
         configure_pass_memory_budget(baseline_mb=100, growth_mb=0)
-        assert pass_memory_limit_mb() == 2048
+        assert pass_memory_limit_mb() == 3584
     finally:
         reset_pass_memory_budget()
 

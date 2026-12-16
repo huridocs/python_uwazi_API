@@ -18,6 +18,7 @@ from .constants import (
     _STDLIB,
     _TEXTMATCH,
     SAFE_BUILTINS,
+    SANDBOX_BUILTINS,
     NamedNamespace,
 )
 from .dry_run import (
@@ -66,6 +67,7 @@ __all__ = [
     "_BY_IDS_CHUNK",
     "_SEARCH_MODES",
     "SAFE_BUILTINS",
+    "SANDBOX_BUILTINS",
     "_SAFE_BUILTIN_NAMES",
     "_STDLIB",
     "_DATEPARSE",

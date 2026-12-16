@@ -948,13 +948,16 @@ namespaces above. Nothing else is available.
   - Do NOT `import` anything. `__import__`, `eval`, `exec`, `open`, `subprocess`,
     `os`, `socket`, etc. are NOT in the namespace (HARD RULE 1). The bound modules
     above are injected for you — reference them by name, NEVER `import` them.
-    WRONG (raises `ImportError: __import__ not found` and the script dies on line 1):
+    WRONG (the static gate rejects the script before it runs):
         import random        # WRONG - random is ALREADY BOUND; use random.randint(...)
         import datetime      # WRONG - datetime is ALREADY BOUND
         import json          # WRONG - json is ALREADY BOUND
     Your script must contain ZERO `import` lines. The bound modules are available
     by their bare name the moment the script starts.
-    The static script gate also rejects any `import` line before the script runs.
+    The static script gate rejects any `import` line before the script runs; the
+    sandbox denies any other module import with ModuleNotFoundError.
+    Date formatting and parsing on the bound `datetime` module work, including
+    `.strftime(...)`, `.isoformat()` and `datetime.datetime.strptime(...)`.
   - Do NOT use `str.format` or the `format` builtin (use f-strings or `%`
     formatting): format-field traversal is refused by the script gate.
   - Do NOT use dunder names or attributes (`__class__`, `__globals__`,

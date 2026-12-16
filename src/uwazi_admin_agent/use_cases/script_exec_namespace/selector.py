@@ -22,7 +22,7 @@ from typing import Any
 
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 
-from .constants import _STDLIB, SAFE_BUILTINS
+from .constants import _STDLIB, SANDBOX_BUILTINS
 from .reads import _real_full_entities_factory, _real_sync_query_entities_factory
 
 #: Stdlib facades a selector may use (no ``random``: see the module docstring).
@@ -44,7 +44,7 @@ def build_validation_selector_namespace(
         "query_entities": _real_sync_query_entities_factory(entity_api, loop, observed=observed),
         "query_entities_full": _real_full_entities_factory(entity_api, loop, observed=observed),
         **_SELECTOR_STDLIB,
-        "__builtins__": SAFE_BUILTINS,
+        "__builtins__": SANDBOX_BUILTINS,
     }
 
 

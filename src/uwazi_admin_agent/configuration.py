@@ -240,14 +240,14 @@ MAX_DRY_RUN_RECORDS: int = 200_000
 # The ceiling sits below the smallest production container we know of, so the
 # abort happens while there is still headroom to finish the pass row and answer
 # the browser. Override per host with ``ADMIN_PASS_MAX_RSS_MB`` (0 disables).
-PASS_MAX_RSS_MB: int = int(os.environ.get("ADMIN_PASS_MAX_RSS_MB", "2048"))
+PASS_MAX_RSS_MB: int = int(os.environ.get("ADMIN_PASS_MAX_RSS_MB", "3584"))
 
 # A task-creation worker runs in its OWN short-lived process, so the absolute
 # ceiling above is measured from that worker's fresh ~180 MB baseline. The
 # growth bound is what actually stops a greedy pass: once the worker has grown
 # this much over its start RSS it aborts cleanly (rows recorded so far are
 # kept). ``0`` disables the growth bound and leaves the absolute ceiling only.
-PASS_MAX_GROWTH_MB: int = int(os.environ.get("ADMIN_PASS_MAX_GROWTH_MB", "1536"))
+PASS_MAX_GROWTH_MB: int = int(os.environ.get("ADMIN_PASS_MAX_GROWTH_MB", "3584"))
 
 # --- task-creation workers (separate processes) -------------------------------
 #
@@ -268,7 +268,7 @@ TASK_MAX_CONCURRENT: int = max(1, int(os.environ.get("ADMIN_MAX_CONCURRENT_TASKS
 # the planning pass). The generated script's own deadline is
 # ``SCRIPT_TIMEOUT_SECONDS``; this is the outer backstop that also covers a
 # stuck model call. A worker that overruns is terminated and reported as failed.
-TASK_TIMEOUT_SECONDS: float = float(os.environ.get("ADMIN_TASK_TIMEOUT_SECONDS", "3600"))
+TASK_TIMEOUT_SECONDS: float = float(os.environ.get("ADMIN_TASK_TIMEOUT_SECONDS", "18000"))
 
 # Hard parent-side RSS ceiling for one worker process, as a last resort for a
 # pass that grows outside Python's view (native buffers) or ignores its own

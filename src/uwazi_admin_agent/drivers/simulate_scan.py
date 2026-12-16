@@ -307,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paragraphs", type=int, default=60)
     parser.add_argument("--pdf-kb", type=int, default=300)
     parser.add_argument("--files-per-entity", type=int, default=3)
-    parser.add_argument("--guard-mb", type=int, default=2048, help="0 disables the memory guard (reproduction)")
+    parser.add_argument("--guard-mb", type=int, default=3584, help="0 disables the memory guard (reproduction)")
     parser.add_argument("--sample-seconds", type=float, default=0.5, help="RSS sampling interval")
     parser.add_argument("--print-seconds", type=float, default=2.0, help="live RSS line interval (0 = off)")
     parser.add_argument("--verbose", action="store_true", help="keep the app's own log lines")

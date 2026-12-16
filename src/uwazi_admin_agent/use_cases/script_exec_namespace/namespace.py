@@ -37,7 +37,7 @@ from uwazi_agent.ports.entity_api_port import EntityApiPort
 from uwazi_agent.ports.relationship_api_port import RelationshipApiPort
 from uwazi_agent.use_cases.tools.python_code_executor import _build_sync_crud_functions
 
-from .constants import _STDLIB, SAFE_BUILTINS
+from .constants import _STDLIB, SANDBOX_BUILTINS
 from .dry_run import (
     _dry_run_full_entities_unwired,
     _dry_run_move_files_helper,
@@ -67,9 +67,10 @@ from .scope import (
 )
 
 #: Wall-clock ceiling for one generated-script pass. Generous enough for a
-#: 10k-entity bulk read on a remote instance; it exists to stop an accidental
-#: ``while True:`` (or a runaway loop) from pinning a worker forever.
-_SCRIPT_TIMEOUT_SECONDS: float = float(os.environ.get("SCRIPT_TIMEOUT_SECONDS", "1800"))
+#: large per-entity LLM pass on a remote instance (and just under the 18000s
+#: task-worker timeout); it exists to stop an accidental ``while True:`` (or a
+#: runaway loop) from pinning a worker forever.
+_SCRIPT_TIMEOUT_SECONDS: float = float(os.environ.get("SCRIPT_TIMEOUT_SECONDS", "16500"))
 
 
 class ScriptTimeout(BaseException):
@@ -125,7 +126,7 @@ def build_real_exec_namespace(
     """Construct the real-scoped + backup-intercepted exec namespace (Phase 4).
 
     Same shape as the dummy namespace (target-agnostic, no ``entities`` list,
-    same stdlib subset + ``SAFE_BUILTINS``) but:
+    same stdlib subset + ``SANDBOX_BUILTINS``) but:
     - ``query_entities`` (summary view) and ``query_entities_full`` (bulk
       full-entity view) actually call :class:`EntityApiPort` (async, via the
       loop) and return the same dict/``SimpleNamespace`` shapes.
@@ -196,7 +197,7 @@ def build_real_exec_namespace(
         ),
         **build_llm_script_helpers(llm_runtime, llm_ledger, loop, text_cache=llm_cache),
         **_STDLIB,
-        "__builtins__": SAFE_BUILTINS,
+        "__builtins__": SANDBOX_BUILTINS,
     }
     if target_shared_id is not None:
         _scoped_entity_reads(namespace, {target_shared_id})
@@ -362,7 +363,7 @@ def build_dry_run_namespace(
         ),
         **llm_helpers,
         **_STDLIB,
-        "__builtins__": SAFE_BUILTINS,
+        "__builtins__": SANDBOX_BUILTINS,
     }
     if entity_scope is not None:
         _scoped_entity_reads(namespace, set(entity_scope), exclude_scope)

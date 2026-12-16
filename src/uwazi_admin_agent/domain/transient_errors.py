@@ -99,6 +99,19 @@ def _text_of(exc: BaseException | str | None) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def is_script_timeout(exc: BaseException | str | None) -> bool:
+    """Whether a failure is the script pass's own wall-clock deadline (pure).
+
+    A generated script that ran past ``SCRIPT_TIMEOUT_SECONDS`` is not an
+    upstream blip: retrying or re-authoring it only burns the task worker's
+    remaining time. The message reads ``ScriptTimeout: script exceeded ...``;
+    the substring ``"timeout"`` must not let the generic transient policy retry it.
+    """
+    if exc is None:
+        return False
+    return _text_of(exc).lower().lstrip().startswith("scripttimeout:")
+
+
 def is_transient_error(exc: BaseException | str | None) -> bool:
     """Whether a failure is a temporary upstream condition worth retrying (pure).
 
@@ -111,6 +124,10 @@ def is_transient_error(exc: BaseException | str | None) -> bool:
         return False
     text = _text_of(exc).lower()
     if not text.strip():
+        return False
+    if is_script_timeout(exc):
+        # The script hit its own deadline, not a flaky upstream. Retrying the
+        # pass doubles the wall-clock cost and reaches the worker timeout.
         return False
     if text.lstrip().startswith("scriptrejected:"):
         # A safety-gate rejection is a deterministic script-shape verdict, not
@@ -169,6 +186,7 @@ def retry_delays(attempts: int, base_seconds: float = 2.0, *, factor: float = 2.
 __all__ = [
     "TRANSIENT_CLASS_NAMES",
     "TRANSIENT_MARKERS",
+    "is_script_timeout",
     "is_transient_error",
     "retry_delays",
     "transient_failure_message",

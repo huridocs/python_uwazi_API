@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -38,6 +39,12 @@ from uwazi_admin_agent.tests.e2e_support import update_script
 from uwazi_admin_agent.tests.real_support import check_suite_budget
 from uwazi_admin_agent.tests.scenario_lab import LabConfig, ScenarioLab
 from uwazi_admin_agent.use_cases.generate_predictions_use_case import PredictionPassError
+from uwazi_admin_agent.use_cases.pass_memory import (
+    configure_pass_memory_budget,
+    current_rss_mb,
+    pass_memory_limit_mb,
+    reset_pass_memory_budget,
+)
 from uwazi_api.testing.e2e_guard import require_local_e2e_target
 
 pytestmark = [pytest.mark.e2e, pytest.mark.real]
@@ -381,6 +388,102 @@ def test_script_error_marks_every_remaining_scoped_entity_as_not_processed() -> 
         assert {row.shared_id for row in operation_rows} == set(entities)
         pass_row = current_pass(world.url, run_id)
         assert pass_row is not None and pass_row.status is PredictionAttemptStatus.FAILED
+
+
+def test_runaway_memory_script_aborts_at_the_pass_ceiling_without_oom() -> None:
+    """A script that grows its own memory without guarded helpers is aborted cleanly."""
+    lab = ScenarioLab(LabConfig.from_env())
+    with lab.world("memory_ceiling") as world:
+        info = world.create_text_template(("notes", "summary"))
+        notes = info.name_of("notes")
+        summary = info.name_of("summary")
+        entities = [
+            world.add_entity(
+                title=f"{world.namespace}_memory_{index}",
+                metadata={notes: f"original-{index}"},
+            )
+            for index in range(4)
+        ]
+        first = entities[0]
+        task_scope = TaskScopeConfig(
+            mode="all",
+            template_names=[info.template_name],
+            target_property=summary,
+            property_type="text",
+            language=world.default_language,
+        )
+        baseline = current_rss_mb()
+        growth_mb = 32
+        configure_pass_memory_budget(baseline_mb=baseline, growth_mb=growth_mb)
+        limit = pass_memory_limit_mb()
+        peak = {"rss": baseline}
+        stop = threading.Event()
+
+        def sample_rss() -> None:
+            while not stop.wait(0.05):
+                rss = current_rss_mb()
+                if rss > peak["rss"]:
+                    peak["rss"] = rss
+
+        sampler = threading.Thread(target=sample_rss, name="real-memory-sample", daemon=True)
+        sampler.start()
+        try:
+            script = (
+                "update_entities([\n"
+                f"    {{'shared_id': {first!r}, 'template_name': {info.template_name!r}, "
+                f"'language': {world.default_language!r}, 'metadata': {{{notes!r}: 'partial-before-oom'}}}}\n"
+                f"], language={world.default_language!r})\n"
+                "chunks = []\n"
+                "for index in range(128):\n"
+                "    block = bytearray(1024 * 1024)\n"
+                "    for offset in range(0, 1024 * 1024, 4096):\n"
+                "        block[offset] = 1\n"
+                "    chunks.append(block)\n"
+                "    for spin in range(500000):\n"
+                "        pass\n"
+                "result = 'unreachable'\n"
+            )
+            run_id = world.new_run(
+                script,
+                label="memory-ceiling",
+                prompt="grow memory like a runaway script",
+                task_scope=task_scope_to_dict(task_scope),
+            )
+        finally:
+            stop.set()
+            sampler.join(timeout=2)
+            reset_pass_memory_budget()
+
+        pass_row = current_pass(world.url, run_id)
+        assert pass_row is not None
+        assert pass_row.status is PredictionAttemptStatus.ABORTED, (
+            f"expected a clean memory abort, got {pass_row.status} error={pass_row.error!r}"
+        )
+        assert pass_row.error and "memory ceiling" in pass_row.error.lower(), pass_row.error
+        assert peak["rss"] - baseline < 112, (
+            f"the runaway script was allowed to allocate too far past the {limit} MB ceiling: "
+            f"baseline={baseline:.0f} MB peak={peak['rss']:.0f} MB"
+        )
+
+        rows = world.suggestions(run_id)
+        by_id: dict[str, list] = {}
+        for row in rows:
+            by_id.setdefault(row.shared_id, []).append(row)
+        assert set(by_id) == set(entities), (
+            f"memory-aborted pass hid scoped entities: missing={sorted(set(entities) - set(by_id))}"
+        )
+        assert any(row.op == "update" and row.proposed_value == "partial-before-oom" for row in by_id[first])
+        for shared_id in entities[1:]:
+            unprocessed = [row for row in by_id[shared_id] if row.skip_reason == "memory_limit_exceeded"]
+            assert unprocessed, f"scoped entity {shared_id} has no memory-exclusion row: {by_id[shared_id]}"
+            assert all(row.op == "skipped" and "memory ceiling" in str(row.proposed_value).lower() for row in unprocessed)
+
+        operation_rows, total = get_operation_rows(world.url, run_id, SuggestionFilter(limit=100))
+        assert total == len(entities)
+        assert {row.shared_id for row in operation_rows} == set(entities)
+        for index, shared_id in enumerate(entities[1:], start=1):
+            metadata = (world.raw(shared_id) or {}).get("metadata") or {}
+            assert metadata.get(notes, [{}])[0].get("value") == f"original-{index}"
 
 
 def test_worker_claim_state_and_cancellation_leave_no_orphan_worker() -> None:

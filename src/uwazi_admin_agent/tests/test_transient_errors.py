@@ -6,6 +6,7 @@ import requests
 from urllib3.exceptions import MaxRetryError, ResponseError
 
 from uwazi_admin_agent.domain.transient_errors import (
+    is_script_timeout,
     is_transient_error,
     retry_delays,
     transient_failure_message,
@@ -27,6 +28,15 @@ def test_a_script_rejection_is_never_transient() -> None:
         "(limit=10000, at most 500 may be held). Use for_each_entity(handle, ...)."
     )
     assert is_transient_error(rejection) is False
+
+
+def test_a_script_timeout_is_not_a_transient_upstream_failure() -> None:
+    """Retrying a timed-out script doubles the hour and hits the worker timeout."""
+    timeout = "ScriptTimeout: script exceeded 16500s and was stopped."
+    assert is_script_timeout(timeout) is True
+    assert is_transient_error(timeout) is False
+    assert is_script_timeout("Read timed out. (read timeout=30)") is False
+    assert is_script_timeout(None) is False
 
 
 def test_gateway_and_timeouts_are_transient() -> None:

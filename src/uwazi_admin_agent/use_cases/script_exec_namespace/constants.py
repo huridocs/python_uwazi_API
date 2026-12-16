@@ -11,6 +11,7 @@ import json
 import math
 import random
 import re
+import time as _time
 from types import SimpleNamespace
 from typing import Any
 
@@ -79,6 +80,74 @@ _DATEPARSE: Any = NamedNamespace(
     find=date_find,
     is_date=date_is_date,
 )
+
+
+def _build_internal_import_facades() -> dict[str, Any]:
+    """Curated modules CPython's C helpers lazily import when called from a script.
+
+    ``datetime.date``/``datetime.datetime`` ``.strftime()`` and f-string date
+    formatting call C ``time.strftime``; ``datetime.datetime.strptime()`` calls
+    ``_strptime._strptime_datetime``. Both imports resolve ``__import__`` from
+    the calling script frame's ``__builtins__``, so without a controlled
+    ``__import__`` they raise ``KeyError: '__import__'``.
+    """
+    facades: dict[str, Any] = {
+        "time": NamedNamespace(strftime=_time.strftime),
+    }
+    try:
+        import _strptime
+    except ImportError:  # pragma: no cover - CPython always ships it
+        pass
+    else:
+        # CPython 3.12 exposes `_strptime_datetime`; 3.14 split it per result
+        # type (`_strptime_datetime_date`, `_strptime_datetime_datetime`, ...).
+        strptime_attrs: dict[str, Any] = {}
+        for attr_name in (
+            "_strptime_datetime",
+            "_strptime_datetime_date",
+            "_strptime_datetime_datetime",
+            "_strptime_datetime_time",
+        ):
+            attr = getattr(_strptime, attr_name, None)
+            if callable(attr):
+                strptime_attrs[attr_name] = attr
+        if strptime_attrs:
+            facades["_strptime"] = NamedNamespace(**strptime_attrs)
+    return facades
+
+
+_INTERNAL_IMPORT_FACADES: dict[str, Any] = _build_internal_import_facades()
+
+
+def _sandbox_import(
+    name: str,
+    globals: dict[str, Any] | None = None,
+    locals: dict[str, Any] | None = None,
+    fromlist: tuple[str, ...] | None = (),
+    level: int = 0,
+) -> Any:
+    """Guarded ``__import__`` for CPython-internal lazy imports.
+
+    The C helpers above look up ``__import__`` in the current frame's builtins
+    and inspect the returned object's attributes. Returning a facade keeps that
+    working without exposing real modules; anything outside the explicit
+    allowlist fails with a clear ``ModuleNotFoundError``. Script source still
+    cannot reach this path: ``validate_script_source`` rejects every ``import``
+    statement, call to ``__import__`` and dunder name before ``exec``.
+    """
+    del globals, locals, fromlist
+    if level:
+        raise ModuleNotFoundError(
+            f"relative import {name!r} is not available in the script sandbox",
+            name=name,
+        )
+    facade = _INTERNAL_IMPORT_FACADES.get(name)
+    if facade is None:
+        raise ModuleNotFoundError(
+            f"module {name!r} is not available in the script sandbox",
+            name=name,
+        )
+    return facade
 
 
 _STDLIB: dict[str, Any] = {
@@ -241,6 +310,15 @@ _SAFE_BUILTIN_NAMES: tuple[str, ...] = (
 
 
 SAFE_BUILTINS: dict[str, Any] = {name: getattr(_builtins, name) for name in _SAFE_BUILTIN_NAMES}
+
+#: Builtins used by every script sandbox: the curated allowlist plus the
+#: guarded ``__import__`` CPython C helpers look up for internal lazy imports.
+#: It is not an escape hatch — scripts cannot reference dunder names and the
+#: static gate rejects every import before ``exec``.
+SANDBOX_BUILTINS: dict[str, Any] = {
+    **SAFE_BUILTINS,
+    "__import__": _sandbox_import,
+}
 
 
 _SEARCH_MODES: tuple[str, ...] = ("by_text", "by_filter", "by_template")

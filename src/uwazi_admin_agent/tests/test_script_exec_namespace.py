@@ -5,6 +5,7 @@ import pytest
 from uwazi_admin_agent.use_cases.script_exec_namespace import (
     _STDLIB,
     SAFE_BUILTINS,
+    SANDBOX_BUILTINS,
     NamedNamespace,
     build_real_exec_namespace,
     coerce_search_filters,
@@ -92,6 +93,97 @@ def test_safe_builtins_blocks_import_in_exec() -> None:
     # usual suspects.
     with pytest.raises((ImportError, NameError, KeyError)):
         exec("import os", ns)  # noqa: S102
+
+
+# --- SANDBOX_BUILTINS: guarded __import__ for CPython-internal lazy imports --
+
+
+def test_sandbox_builtins_denies_unlisted_imports() -> None:
+    with pytest.raises(ModuleNotFoundError, match="not available in the script sandbox"):
+        SANDBOX_BUILTINS["__import__"]("os")
+
+
+def test_sandbox_builtins_allows_internal_time_and_strptime_facades() -> None:
+    time_facade = SANDBOX_BUILTINS["__import__"]("time")
+    strptime_facade = SANDBOX_BUILTINS["__import__"]("_strptime")
+    assert callable(time_facade.strftime)
+    assert not hasattr(time_facade, "sleep")
+    assert any(
+        callable(getattr(strptime_facade, attr_name, None))
+        for attr_name in (
+            "_strptime_datetime",
+            "_strptime_datetime_date",
+            "_strptime_datetime_datetime",
+            "_strptime_datetime_time",
+        )
+    )
+
+
+def test_sandbox_builtins_run_datetime_format_and_parse() -> None:
+    ns: dict = {"__builtins__": SANDBOX_BUILTINS, **_STDLIB}
+    code = (
+        "d = datetime.date(2021, 1, 12)\n"
+        "parsed = datetime.datetime.strptime('12 January 2021', '%d %B %Y')\n"
+        "result = '%s|%s|%s|%s' % ("
+        "d.strftime('%Y-%m-%d'), f'{d:%d/%m/%Y}', d.isoformat(), parsed.date().isoformat())\n"
+    )
+    result, error = run_script_sync(code, ns)
+    assert error is None
+    assert result == "2021-01-12|12/01/2021|2021-01-12|2021-01-12"
+
+
+def test_sandbox_builtins_still_reject_explicit_import_source() -> None:
+    ns: dict = {"__builtins__": SANDBOX_BUILTINS, **_STDLIB}
+    result, error = run_script_sync("import os\nresult = 'x'", ns)
+    assert result is None
+    assert error is not None
+    assert "ScriptRejected" in error
+    assert "import" in error.lower()
+
+
+def test_dry_run_namespace_binds_sandbox_import_shim() -> None:
+    import asyncio as _asyncio
+
+    from uwazi_admin_agent.use_cases.script_exec_namespace import build_dry_run_namespace
+
+    loop = _asyncio.new_event_loop()
+    try:
+        namespace = build_dry_run_namespace(None, loop, None, "en", [])
+    finally:
+        loop.close()
+    result, error = run_script_sync(
+        "result = datetime.date(2021, 1, 12).strftime('%Y-%m-%d')",
+        namespace,
+    )
+    assert error is None
+    assert result == "2021-01-12"
+
+
+def test_selector_namespace_binds_sandbox_import_shim() -> None:
+    import asyncio as _asyncio
+
+    from uwazi_admin_agent.use_cases.script_exec_namespace import build_validation_selector_namespace
+
+    loop = _asyncio.new_event_loop()
+    try:
+        namespace = build_validation_selector_namespace(None, loop)
+        result, error = run_script_sync(
+            "result = datetime.date(2021, 1, 12).strftime('%Y-%m-%d')",
+            namespace,
+        )
+    finally:
+        loop.close()
+    assert error is None
+    assert result == "2021-01-12"
+
+
+def test_extractor_namespace_binds_sandbox_import_shim() -> None:
+    from uwazi_admin_agent.use_cases.extractor_sandbox import build_extractor_namespace
+
+    namespace = build_extractor_namespace(
+        "def extract(html, ctx):\n    return datetime.date(2021, 1, 12).strftime('%Y-%m-%d')\n"
+    )
+    assert namespace["extract"]("", {}) == "2021-01-12"
 
 
 # --- _STDLIB: random + datetime-as-module (create-task fix) -----------------
@@ -240,6 +332,7 @@ def test_real_namespace_unwired_file_helpers_raise_runtime_error() -> None:
         entity_repository=None,
         file_repository=None,
     )
+    assert namespace["__builtins__"] is SANDBOX_BUILTINS
     code = """
 e1 = e2 = "no-raise"
 try:

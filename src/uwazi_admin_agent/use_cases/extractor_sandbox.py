@@ -14,7 +14,7 @@ Both the authoring subagent (:mod:`...author_extractor_tool`) and the benchmark
 tool (:mod:`...extraction_benchmark_tool`) use this module, so a candidate proven
 in one is guaranteed to be loadable in the other — and in the emitted script's own
 namespace, which binds the same :data:`~...script_exec_namespace._STDLIB` and
-``SAFE_BUILTINS``.
+``SANDBOX_BUILTINS``.
 
 Pure: no LLM, no ports, no I/O. Unit-tested directly.
 """
@@ -24,12 +24,12 @@ from __future__ import annotations
 import ast
 from typing import Any
 
-from uwazi_admin_agent.use_cases.script_exec_namespace import _STDLIB, SAFE_BUILTINS
+from uwazi_admin_agent.use_cases.script_exec_namespace import _STDLIB, SANDBOX_BUILTINS
 from uwazi_admin_agent.use_cases.script_safety import validate_script_source
 
 #: The sandbox names an extractor runs with: the bound stdlib subset plus the
-#: curated builtins (no ``__import__``/``open``/``getattr``).
-EXTRACTOR_BUILTINS: dict[str, Any] = SAFE_BUILTINS
+#: curated builtins (no arbitrary imports/``open``/``getattr``).
+EXTRACTOR_BUILTINS: dict[str, Any] = SANDBOX_BUILTINS
 
 
 def build_extractor_namespace(source: str) -> dict[str, Any]:
@@ -43,7 +43,7 @@ def build_extractor_namespace(source: str) -> dict[str, Any]:
     if rejection is not None:
         raise ValueError(rejection)
     namespace: dict[str, Any] = {"__builtins__": EXTRACTOR_BUILTINS, **_STDLIB}
-    exec(compile(source, "<extractor>", "exec"), namespace)  # noqa: S102 - sandboxed by SAFE_BUILTINS + _STDLIB
+    exec(compile(source, "<extractor>", "exec"), namespace)  # noqa: S102 - sandboxed by SANDBOX_BUILTINS + _STDLIB
     return namespace
 
 

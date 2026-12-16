@@ -219,13 +219,13 @@ def test_prompt_create_tasks_uses_write_shape_not_array_shape() -> None:
 
 
 def test_prompt_forbids_importing_bound_modules_with_example() -> None:
-    """The LLM wrote `import random` at the top of the emitted script (the bound
-    namespace has no `__import__`), failing execute with `ImportError: __import__
-    not found`. The prompt must call out the concrete WRONG `import random` /
-    `import datetime` lines and require ZERO import lines."""
+    """The LLM wrote `import random` at the top of the emitted script even though
+    the bound modules are already injected and the static gate rejects import
+    lines before exec. The prompt must call out the concrete WRONG `import random`
+    / `import datetime` lines and require ZERO import lines."""
     assert "import random" in SYSTEM_PROMPT  # the WRONG example
     assert "import datetime" in SYSTEM_PROMPT
-    assert "ImportError: __import__ not found" in SYSTEM_PROMPT
+    assert "the static gate rejects the script before it runs" in SYSTEM_PROMPT
     assert "ZERO `import` lines" in SYSTEM_PROMPT
 
 

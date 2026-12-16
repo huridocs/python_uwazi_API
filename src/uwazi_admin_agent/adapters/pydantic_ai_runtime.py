@@ -96,6 +96,10 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
     def __init__(self, llm_port: LlmPort, max_requests: int = 1) -> None:
         self._llm: LlmPort = llm_port
         self._max_requests = max(1, max_requests)
+        # Build the model ONCE: pydantic-ai's provider owns the HTTP client, so
+        # rebuilding it per call opened a fresh connection (and TLS handshake)
+        # for every entity in a long script pass.
+        self._model = llm_port.get_model()
 
     @override
     def cache_identity(self) -> str:
@@ -106,7 +110,7 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
     def _agent(self) -> Agent[None, str]:
         """A minimal tool-free agent: one prompt in, one string out."""
         return Agent(
-            self._llm.get_model(),
+            self._model,
             output_type=str,
             model_settings={"max_tokens": LLM_MAX_OUTPUT_TOKENS},
         )

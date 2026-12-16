@@ -292,8 +292,9 @@ from the deterministic script E2E tier:
   round trip, pagination/batch boundaries, scope accounting and cap boundaries.
 - `tests/test_real_invariants_e2e.py` — holdout/measured-value isolation,
   concurrent-edit preflight/sync/apply/revert/reapply lifecycle, cross-layer
-  provenance + debug bundle + task CSV parity, operation-gate claims and real
-  worker cancellation.
+  provenance + debug bundle + task CSV parity, script-error and runaway-memory
+  abort bounds (partial rows kept, every scoped entity listed), operation-gate
+  claims and real worker cancellation.
 - `tests/test_real_segmentation_llm_e2e.py` — two real PDFs plus entities with
   no primary document/attachment only: mixed review-table visibility, cost-cap
   cancellation of a segmentation+LLM pass, and a real LLM segmentation task

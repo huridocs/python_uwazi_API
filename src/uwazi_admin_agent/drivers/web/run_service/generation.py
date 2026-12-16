@@ -42,7 +42,11 @@ from uwazi_admin_agent.domain.suggestion import (
     SuggestionFilter,
 )
 from uwazi_admin_agent.domain.task_scope import TASK_SCOPE_FILTER, TaskScopeConfig
-from uwazi_admin_agent.domain.transient_errors import is_transient_error, transient_failure_message
+from uwazi_admin_agent.domain.transient_errors import (
+    is_script_timeout,
+    is_transient_error,
+    transient_failure_message,
+)
 from uwazi_admin_agent.drivers.runtime import build_backup_store, build_runtime
 from uwazi_admin_agent.use_cases.generate_predictions_use_case import (
     GeneratePredictionsUseCase,
@@ -473,7 +477,7 @@ async def _create_and_generate(
         #    the prompt, and re-authoring it would not know what to change.
         repaired = (
             None
-            if exc.refused or (exc.transient and not rejection)
+            if exc.refused or is_script_timeout(str(exc)) or (exc.transient and not rejection)
             else await _repair_failed_plan(
                 use_case,
                 prompt=final_prompt,

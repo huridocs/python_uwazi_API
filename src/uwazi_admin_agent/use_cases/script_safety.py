@@ -1,6 +1,6 @@
 """Static gate for LLM-authored script source (defense in depth).
 
-The exec namespace (``SAFE_BUILTINS`` + the bound helper surface) is the primary
+The exec namespace (``SANDBOX_BUILTINS`` + the bound helper surface) is the primary
 capability boundary, but a hand-crafted ``__globals__`` / ``().__class__`` walk
 can reach the host interpreter through object introspection. This module rejects
 that shape BEFORE ``exec`` so the cheap escapes never run.
