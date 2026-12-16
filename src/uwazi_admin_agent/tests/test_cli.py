@@ -131,7 +131,7 @@ def test_main_list_runs_returns_zero_and_passthrough_store_contents(capsys) -> N
 
     assert exit_code == 0
     out = capsys.readouterr().out
-    assert out.split() == expected
+    assert out.splitlines() == expected
 
 
 def test_run_list_runs_returns_zero_and_passthrough_store_contents(capsys) -> None:
@@ -140,7 +140,7 @@ def test_run_list_runs_returns_zero_and_passthrough_store_contents(capsys) -> No
     exit_code = run_list_runs()
 
     assert exit_code == 0
-    assert capsys.readouterr().out.split() == expected
+    assert capsys.readouterr().out.splitlines() == expected
 
 
 # --- backup-store wiring primitives (tmp runs root, no network) --------------
