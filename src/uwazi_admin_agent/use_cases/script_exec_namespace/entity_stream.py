@@ -54,7 +54,8 @@ from loguru import logger
 
 from uwazi_admin_agent.configuration import BATCHED_READ_CHUNK_SIZE, MAX_ENTITIES_READ_PER_PASS
 from uwazi_admin_agent.domain.entity_dates import EntityDateScope
-from uwazi_admin_agent.use_cases.pass_memory import check_pass_memory, current_rss_mb
+from uwazi_admin_agent.domain.llm_budget import LlmBudgetExceededError
+from uwazi_admin_agent.use_cases.pass_memory import PassMemoryExceeded, check_pass_memory, current_rss_mb
 from uwazi_admin_agent.use_cases.script_exec_namespace.scope import (
     evaluation_filters,
     strip_measured_property,
@@ -409,6 +410,13 @@ def build_for_each_entity_helper(
                     summary=summary,
                     pending_updates=pending_updates,
                 )
+            except (LlmBudgetExceededError, PassMemoryExceeded):
+                # These are PASS-level safety aborts (the approved AI cost cap
+                # or the RSS ceiling), not a bad entity: the handler or the
+                # ledger already decided the run must stop, so swallowing them
+                # into a per-entity extraction_error skip hid the stop reason
+                # and kept walking the scope.
+                raise
             except Exception as exc:  # noqa: BLE001 — one bad entity never ends the pass
                 logger.warning("for_each_entity: handler failed for {}: {}", view["shared_id"], exc)
                 namespace["record_skipped"](

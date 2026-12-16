@@ -19,7 +19,7 @@ from typing import Any, Callable
 
 from nicegui import context, ui
 
-from uwazi_admin_agent.drivers.web.run_service import get_run
+from uwazi_admin_agent.drivers.web.run_service import get_run, get_run_debug_bundle
 from uwazi_admin_agent.drivers.web.session import page_instance_url
 
 
@@ -240,5 +240,38 @@ def script_dialog(run_id: str) -> None:
                         ui.label("Script").classes("text-subtitle1 text-grey-7")
                         copy_to_clipboard(detail.script, "Copy script")
                     ui.code(detail.script, language="python").classes("w-full shrink-0")
+    enter_activates(dialog, dialog.close)
+    dialog.open()
+
+
+def debug_bundle_dialog(run_id: str) -> None:
+    """Modal: the run's complete JSON diagnostic bundle, ready to copy to an AI.
+
+    The payload is assembled on demand by the same service function the
+    ``debug-bundle`` CLI uses. It includes the manifest, current script, worker
+    log, audit trail, prediction pass, review rows, validation and drift data.
+    Binary backups are counted, not embedded (see ``artifacts.omitted``).
+    """
+    try:
+        bundle = get_run_debug_bundle(page_instance_url(), run_id)
+    except Exception as exc:  # noqa: BLE001
+        ui.notify(f"Failed to build debug bundle: {exc}", type="negative", multi_line=True)
+        return
+
+    with context.client.layout:
+        with ui.dialog() as dialog, ui.card().classes("w-full uw-dialog").props("style=height:100dvh"):
+            dialog.props("maximized")
+            with ui.column().classes("w-full h-full items-stretch no-wrap"):
+                modal_header(
+                    dialog,
+                    f"Debug bundle — {run_id}",
+                    lambda: copy_to_clipboard(bundle, "Copy bundle"),
+                )
+                ui.label(
+                    "Complete task diagnostics as JSON. Copy this into a coding agent to reproduce and fix the issue."
+                ).classes("text-caption text-grey-7 shrink-0 q-mb-sm")
+                ui.textarea(value=bundle).classes("w-full grow font-mono text-caption").props("readonly outlined").style(
+                    "min-height: 0"
+                )
     enter_activates(dialog, dialog.close)
     dialog.open()

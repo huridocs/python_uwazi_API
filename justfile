@@ -26,7 +26,10 @@ test:
     uv run python -m pytest -v -m "not e2e" --maxfail=1 --disable-warnings
 
 test_e2e:
-    uv run python -m pytest -v -m e2e --disable-warnings
+    uv run python -m pytest -v -m "e2e and not real" --disable-warnings
+
+real_test:
+    UWAZI_URL=http://localhost:3000 UWAZI_USER=admin UWAZI_PASSWORD=admin REAL_TEST_BUDGET_SECONDS=2700 uv run python -m pytest -v -m real src/uwazi_admin_agent/tests --disable-warnings
 
 start:
     docker compose up --build

@@ -215,7 +215,11 @@ class EntityRepository:
             url=f"{self.http.url}/api/entities",
             headers=self.http.headers,
             cookies={},
-            params={"sharedId": shared_id, "omitRelationships": "true"},
+            params=[
+                ("sharedId", shared_id),
+                ("include[]", "permissions"),
+                ("omitRelationships", "true"),
+            ],
         )
         if response.status_code != 200:
             return []

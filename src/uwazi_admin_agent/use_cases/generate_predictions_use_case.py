@@ -141,6 +141,30 @@ def _raw_language(suggestion: Suggestion, default_language: str) -> str:
     return suggestion.language or default_language
 
 
+def _unprocessed_skip_reason(ledger: LlmLedger, error: str | None, aborted: bool) -> str:
+    """Stable skip reason for a scoped entity a stopped pass never processed (pure)."""
+    if not aborted:
+        return "pass_error"
+    if error and error.startswith("PassMemoryExceeded"):
+        return "memory_limit_exceeded"
+    if ledger.exceeded:
+        return "budget_exceeded"
+    return "pass_error"
+
+
+def _unprocessed_detail(error: str | None, reason: str) -> str | None:
+    """A short operator-facing detail for the synthetic excluded row (pure)."""
+    text = (error or "").strip()
+    if text:
+        first_line = text.splitlines()[0].strip()
+        if first_line:
+            return first_line[:300]
+    return {
+        "budget_exceeded": "The task stopped after reaching its AI budget limit.",
+        "memory_limit_exceeded": "The task stopped after reaching its memory limit.",
+    }.get(reason)
+
+
 def _template_label(
     template_labels: TemplateLabelPort | None,
     raw: dict[str, Any],
@@ -574,16 +598,17 @@ class GeneratePredictionsUseCase:
             # Every row this pass records is HOLDOUT EVIDENCE, never work: the
             # table shows it for scoring and the apply path refuses it.
             suggestions = [row.model_copy(update={"is_validation": True}) for row in suggestions]
+        # The streaming driver recorded each entity's current row while it was
+        # already in hand; hydrate from that instead of re-fetching the whole
+        # scope (the fetch phase is what reached 8 GB).
+        snapshots: dict[str, dict[str, Any]] = {}
+        for record in records:
+            snapshot = record.get("_current")
+            shared_id = record.get("shared_id")
+            if isinstance(snapshot, dict) and isinstance(shared_id, str) and shared_id not in snapshots:
+                snapshots[shared_id] = snapshot
+        property_types = self._property_types.property_types if self._property_types is not None else None
         if suggestions:
-            # The streaming driver recorded each entity's current row while it
-            # was already in hand; hydrate from that instead of re-fetching the
-            # whole scope (the fetch phase is what reached 8 GB).
-            snapshots: dict[str, dict[str, Any]] = {}
-            for record in records:
-                snapshot = record.get("_current")
-                shared_id = record.get("shared_id")
-                if isinstance(snapshot, dict) and isinstance(shared_id, str) and shared_id not in snapshots:
-                    snapshots[shared_id] = snapshot
             await asyncio.to_thread(
                 hydrate_current_values,
                 self._entity_repository,
@@ -591,10 +616,60 @@ class GeneratePredictionsUseCase:
                 self._default_language,
                 self._template_labels,
                 types,
-                self._property_types.property_types if self._property_types is not None else None,
+                property_types,
                 snapshots,
             )
             suggestions = drop_unchanged_property_rows(suggestions)
+
+        # A stopped pass (LLM budget/memory abort or script error) still has a
+        # DEFINED scope. Every scoped entity it did not reach must appear in the
+        # review table as an explicit display-only exclusion instead of
+        # vanishing: an operator looking at a partial table cannot tell which
+        # entities were skipped because nothing matched vs never processed.
+        if not is_validation_pass and (aborted or error is not None):
+            scope_targets: set[str] | None = None
+            if processing is not None:
+                scope_targets = set(processing)
+            elif scope is not None:
+                scope_targets = set(scope)
+            if scope_targets:
+                represented = {row.shared_id for row in suggestions if row.shared_id in scope_targets}
+                missing_ids = sorted(scope_targets - represented)
+                if missing_ids:
+                    reason = _unprocessed_skip_reason(ledger, error, aborted)
+                    detail = _unprocessed_detail(error, reason)
+                    unprocessed = [
+                        Suggestion(
+                            run_id=run_id,
+                            shared_id=shared_id,
+                            op=SKIPPED_OP,
+                            property_name=None,
+                            language=None,
+                            proposed_value=detail,
+                            skip_reason=reason,
+                            status=SuggestionStatus.PENDING,
+                            created_at=now,
+                        )
+                        for shared_id in missing_ids
+                    ]
+                    await asyncio.to_thread(
+                        hydrate_current_values,
+                        self._entity_repository,
+                        unprocessed,
+                        self._default_language,
+                        self._template_labels,
+                        types,
+                        property_types,
+                        snapshots,
+                    )
+                    suggestions.extend(unprocessed)
+                    logger.warning(
+                        "prediction pass marked {} unprocessed scoped entit{} as excluded run={} reason={}",
+                        len(unprocessed),
+                        "y" if len(unprocessed) == 1 else "ies",
+                        run_id,
+                        reason,
+                    )
 
         # 2. THE INTENT GATE — judged on those RENDERED rows, never on the raw
         #    records: a script can record hundreds of correct writes whose every

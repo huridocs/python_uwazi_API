@@ -62,6 +62,7 @@ packages = ["src/uwazi_api", "src/uwazi_agent", "src/uwazi_admin_agent", "src/uw
 addopts = "-m 'not e2e'"
 markers = [
     "e2e: requires a running Uwazi instance on localhost; run with `just test_e2e`",
+    "real: live disposable-world scenario lab with real LLM/segmentation calls; run with `just real_test` (45-minute budget)",
 ]
 
 [tool.ruff]

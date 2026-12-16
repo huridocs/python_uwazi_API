@@ -34,7 +34,7 @@ from uwazi_admin_agent.drivers.web.session import (
     page_instance_url,
     session_user,
 )
-from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates, modal_header
+from uwazi_admin_agent.drivers.web.task_dialogs import debug_bundle_dialog, enter_activates, modal_header
 
 from .broadcast import (
     _broadcast_rows,
@@ -199,6 +199,7 @@ def _build_row_menu() -> None:
             plan_item = ui.menu_item("Prepare task (AI)", lambda: _row_menu_action(_rowmenu_plan))
             retry_item = ui.menu_item("Retry generation", lambda: _row_menu_action(_rowmenu_retry))
             errors_item = ui.menu_item("Error details", lambda: _row_menu_action(_error_dialog))
+            ui.menu_item("Debug bundle", lambda: _row_menu_action(debug_bundle_dialog))
             copy_item = ui.menu_item("Copy task", lambda: _row_menu_action(_rowmenu_copy))
             ui.separator()
             ui.menu_item("Rename", lambda: _row_menu_action(_rename_dialog))

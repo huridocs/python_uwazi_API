@@ -65,10 +65,10 @@ class UwaziPublishStateRepository(PublishStatePort):
         if not rows:
             raise RuntimeError(f"Entity not found for sharedId={shared_id} (publish state)")
         row = rows[0]
-        permissions = row.get("permissions") or []
+        permissions = [p for p in (row.get("permissions") or []) if isinstance(p, dict)]
         return PublishState(
-            published=bool(row.get("published", public_entry_present(permissions))),
-            permissions=[p for p in permissions if isinstance(p, dict)],
+            published=bool(row.get("published")) or public_entry_present(permissions),
+            permissions=permissions,
         )
 
     @override
@@ -83,7 +83,19 @@ class UwaziPublishStateRepository(PublishStatePort):
         await asyncio.to_thread(self._restore, shared_id, state)
 
     def _restore(self, shared_id: str, state: PublishState) -> None:
-        payload = {"ids": [shared_id], "permissions": list(state.permissions)}
+        # Uwazi's GET may omit the synthetic `public` grant from `permissions`
+        # while still reporting `published: true`; POST /api/entities/permissions
+        # derives isPublic from the POSTED list, so a published snapshot needs
+        # the public entry re-added or the restore silently unpublishes.
+        permissions = [dict(grant) for grant in state.permissions]
+        if state.published:
+            if not public_entry_present(permissions):
+                permissions.append({"refId": "public", "type": "public", "level": "read"})
+        else:
+            permissions = [
+                grant for grant in permissions if not (grant.get("refId") == "public" and grant.get("type") == "public")
+            ]
+        payload = {"ids": [shared_id], "permissions": permissions}
         response = self._client.http.request_adapter.post(
             url=f"{self._client.http.url}/api/entities/permissions",
             headers=self._client.http.headers,

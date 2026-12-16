@@ -11,6 +11,7 @@ from uwazi_admin_agent.use_cases.apply_suggestions_use_case import ApplyWriteErr
 
 from .apply import ApplyRefusedError, _apply_use_case, apply_outcomes
 from .chat import clarify_prompt
+from .debug_bundle import get_run_debug_bundle
 from .documents import (
     _instance_languages,
     basis_values,
@@ -182,6 +183,7 @@ __all__ = [
     "build_feedback_store",
     "build_suggestion_store",
     "read_run_script",
+    "get_run_debug_bundle",
     "PromptThreadDetail",
     "ReviewPackExport",
     "export_review_pack",

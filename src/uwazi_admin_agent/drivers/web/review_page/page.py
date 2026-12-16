@@ -41,7 +41,7 @@ from uwazi_admin_agent.drivers.web.session import (
     session_is_active,
 )
 from uwazi_admin_agent.drivers.web.status_display import run_status_label
-from uwazi_admin_agent.drivers.web.task_dialogs import script_dialog
+from uwazi_admin_agent.drivers.web.task_dialogs import debug_bundle_dialog, script_dialog
 from uwazi_admin_agent.drivers.web.theme import install_theme
 
 from .core import (
@@ -514,6 +514,7 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
             _menu_item("science", "Show test set", lambda: test_set_dialog(run_id))
             if has_script:
                 _menu_item("code", "Show script", lambda: script_dialog(run_id))
+            _menu_item("bug_report", "Show debug bundle", lambda: debug_bundle_dialog(run_id))
             ui.separator()
             _menu_item("arrow_back", "Back to tasks", lambda: ui.navigate.to(page_link("/app")))
     button.on("click", menu.open)

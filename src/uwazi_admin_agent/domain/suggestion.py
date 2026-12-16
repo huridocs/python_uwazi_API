@@ -51,15 +51,15 @@ SuggestionOp = Literal[
 # result summary) as a two-level row in the review table. It writes NOTHING to
 # Uwazi: its rows are display-only and are never selectable, applied, or
 # reverted.
-INFO_OP: str = "info"
+INFO_OP: SuggestionOp = "info"
 
 # Display-only outcomes of a prediction pass. ``matched`` records an extracted
 # value that equals the value already stored in Uwazi; ``skipped`` records one
 # entity the script could not process, with the reason and any extracted
 # evidence. Neither proposes a write: both are excluded from selection and the
 # apply path, so they can never be mistaken for pending work.
-MATCHED_OP: str = "matched"
-SKIPPED_OP: str = "skipped"
+MATCHED_OP: SuggestionOp = "matched"
+SKIPPED_OP: SuggestionOp = "skipped"
 DISPLAY_ONLY_OPS: frozenset[str] = frozenset({INFO_OP, MATCHED_OP, SKIPPED_OP})
 
 # Human-readable skip reasons. The ids are stable contract values the generated
@@ -76,6 +76,9 @@ SKIP_REASON_LABELS: dict[str, str] = {
     "no_match": "No matching value was found in the source.",
     "no_code_in_page_1": "No matching value was found in the source.",
     "extraction_error": "An error occurred while extracting a value from the source.",
+    "budget_exceeded": "Not processed: the task stopped after reaching its AI budget limit.",
+    "memory_limit_exceeded": "Not processed: the task stopped after reaching its memory limit.",
+    "pass_error": "Not processed: the task stopped because of an error.",
 }
 
 
@@ -293,9 +296,11 @@ class Suggestion(BaseModel):
         default=None,
         description=(
             "For a `skipped` row: the stable reason id (`no_document`, `no_segmentation`, "
-            "`no_page_1`, `no_match`, `extraction_error`; legacy scripts may also emit "
-            "`no_code_in_page_1`). The UI maps it to a descriptive sentence; the raw id "
-            "stays available for filtering/support."
+            "`no_page_1`, `no_match`, `extraction_error`, plus harness-level "
+            "`budget_exceeded`/`memory_limit_exceeded`/`pass_error` for scoped entities a "
+            "stopped pass did not reach; legacy scripts may also emit `no_code_in_page_1`). "
+            "The UI maps it to a descriptive sentence; the raw id stays available for "
+            "filtering/support."
         ),
     )
     match: bool | None = Field(

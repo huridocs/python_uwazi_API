@@ -27,6 +27,7 @@ import sys
 from typing import Sequence
 
 from uwazi_admin_agent.adapters.runs_config_loader import RunsConfigLoader
+from uwazi_admin_agent.drivers.step_debug_bundle import run_debug_bundle
 from uwazi_admin_agent.drivers.step_generate import run_generate
 from uwazi_admin_agent.drivers.step_inspect_run import run_inspect_run
 from uwazi_admin_agent.drivers.step_list_runs import run_list_runs
@@ -45,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(
         dest="command",
         required=True,
-        metavar="{generate,scan,revert,verify,list-runs,inspect-run,text-property-e2e}",
+        metavar="{generate,scan,revert,verify,list-runs,inspect-run,debug-bundle,text-property-e2e}",
     )
 
     sub.add_parser(
@@ -75,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_inspect = sub.add_parser("inspect-run", help="Print a run's manifest summary (status, counts, prompt, script path).")
     p_inspect.add_argument("--run", default=None, help="Run name (default: the active run in active_run.yaml).")
+
+    p_bundle = sub.add_parser(
+        "debug-bundle",
+        help="Print a run's complete diagnostic bundle as JSON (manifest, script, logs, review rows; no network).",
+    )
+    p_bundle.add_argument("--run", default=None, help="Run name (default: the active run in active_run.yaml).")
 
     p_e2e = sub.add_parser(
         "text-property-e2e",
@@ -118,6 +125,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_list_runs()
     if command == "inspect-run":
         return run_inspect_run(run_id=_resolve_run_name(args.run))
+    if command == "debug-bundle":
+        return run_debug_bundle(run_name=_resolve_run_name(args.run))
     if command == "text-property-e2e":
         return run_text_property_e2e_main(
             [

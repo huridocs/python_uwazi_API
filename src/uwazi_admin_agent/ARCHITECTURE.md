@@ -251,6 +251,60 @@ Operations are a deliberate fan-out. Touch every place that must agree:
 11. `adapters/sqlite_suggestion_store/` — filters/grouping only if the op needs it.
 12. Tests: pure payload/recording tests, plus an `_e2e.py` guarded scenario.
 
+## Diagnostic bundles
+
+Every run has an on-demand **debug bundle**: one JSON document assembled from
+the persisted artifacts a failure needs (manifest, current script, worker log,
+audit trail, prediction pass, review rows, validation set/score, drift state,
+and an inventory of snapshots/captured files). Binary backups are counted, not
+embedded. Corrupt optional artifacts are reported under `artifact_errors`
+instead of hiding the rest.
+
+- `domain/run_debug_bundle.py` — pure payload builder and pretty-JSON renderer.
+- `drivers/web/run_service/debug_bundle.py` — local collector, exposed as
+  `get_run_debug_bundle(url, run_id)`; no Uwazi request and no LLM call.
+- `drivers/step_debug_bundle.py` + `uwazi-admin-agent debug-bundle --run <id>` —
+  prints the same JSON to stdout (errors on stderr), so a coding agent can
+  capture it without credentials or the web UI.
+- Review page Settings menu → **Show debug bundle**; runs-table row menu →
+  **Debug bundle**. Both open a maximized read-only modal with **Copy bundle**.
+
+The bundle is assembled on demand rather than persisted beside the run, so it
+cannot go stale or become a second source of truth.
+
+## Real scenario lab (`just real_test`)
+
+The live adversarial suite runs against **localhost:3000 with admin/admin only**
+and is capped at 45 minutes (`REAL_TEST_BUDGET_SECONDS=2700`). It is separate
+from the deterministic script E2E tier:
+
+- `tests/scenario_lab.py` — `ScenarioLab` / `ScenarioWorld`: a disposable
+  per-scenario Uwazi namespace (unique template, thesaurus, relationship
+  catalog/type, entities, PDFs, language rows, runs/tasks). Everything is
+  seeded through the real API and removed on exit; `active_run.yaml` is
+  restored. Worlds cover all 17 property types, both languages, duplicate
+  titles, empty/deleted rows, relationship catalogs, PDFs and 25/50 pagination
+  boundaries. Namespaces are unique so scenarios may run in parallel processes.
+- `tests/real_support.py` — hard deadline wrapper for real LLM calls, suite
+  budget handling, run registration and `data/real_test_reports/latest.json`
+  (failed scenarios get per-run debug bundles beside the report).
+- `tests/test_real_scenario_worlds_e2e.py` — generated worlds, property-type
+  round trip, pagination/batch boundaries, scope accounting and cap boundaries.
+- `tests/test_real_invariants_e2e.py` — holdout/measured-value isolation,
+  concurrent-edit preflight/sync/apply/revert/reapply lifecycle, cross-layer
+  provenance + debug bundle + task CSV parity, operation-gate claims and real
+  worker cancellation.
+- `tests/test_real_segmentation_llm_e2e.py` — two real PDFs plus entities with
+  no primary document/attachment only: mixed review-table visibility, cost-cap
+  cancellation of a segmentation+LLM pass, and a real LLM segmentation task
+  that must skip missing documents instead of losing entities.
+- `tests/test_real_model_tolerance_e2e.py` — repeated live-model authoring
+  trials plus prompt-injection and hallucinated-property safety scenarios.
+
+Run it with `just real_test` (selects `-m real`). Tunables:
+`REAL_TEST_BUDGET_SECONDS` (2700), `REAL_TEST_LLM_TIMEOUT_SECONDS` (420),
+`REAL_TEST_SEGMENTATION_TIMEOUT_SECONDS` (600), `REAL_TEST_MODEL_REPEATS` (2).
+
 ## Tests
 
 ```bash

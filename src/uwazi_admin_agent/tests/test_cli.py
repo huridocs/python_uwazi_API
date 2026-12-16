@@ -43,6 +43,7 @@ def test_build_parser_help_lists_all_subcommands() -> None:
         "verify",
         "list-runs",
         "inspect-run",
+        "debug-bundle",
         "text-property-e2e",
     ):
         assert subcommand in help_text, f"subcommand {subcommand!r} missing from --help"
@@ -63,7 +64,7 @@ def test_build_parser_dispatches_list_runs_command() -> None:
 
 
 def test_build_parser_accepts_run_override_for_per_run_steps() -> None:
-    for command in ("scan", "revert", "verify", "inspect-run"):
+    for command in ("scan", "revert", "verify", "inspect-run", "debug-bundle"):
         args = build_parser().parse_args([command, "--run", "my-run"])
         assert args.command == command
         assert args.run == "my-run"
