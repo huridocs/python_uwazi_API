@@ -127,17 +127,8 @@ def _build_page() -> None:
 
 
 def _open_review_bundle_import(instance: str) -> None:
-    """Open the Advanced review-bundle import dialog and refresh the table."""
-
-    def on_imported(_name: str) -> None:
-        try:
-            from .broadcast import _broadcast_rows
-
-            _broadcast_rows(instance)
-        except Exception:  # noqa: BLE001 — the import succeeded; the broadcast is best-effort
-            logger.exception("review-bundle import broadcast failed")
-
-    import_review_bundle_dialog(instance, on_imported)
+    """Open the Advanced review-bundle import dialog (uploads in small chunks)."""
+    import_review_bundle_dialog(instance)
 
 
 def app_page(instance_url: str) -> None:
