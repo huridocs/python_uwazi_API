@@ -17,6 +17,7 @@ from uwazi_admin_agent.domain.review_refresh import (
 )
 from uwazi_admin_agent.domain.script_llm import ScriptLlmConfig
 from uwazi_admin_agent.domain.snapshot import EntityIdentity
+from uwazi_admin_agent.domain.validation import ValidationScore
 
 
 class GenerateError(Exception):
@@ -52,6 +53,10 @@ class RunSummary:
     rewired: int
     error: str | None
     created_by: str | None = None
+    # The latest holdout score, when the task has one (``validation_score.json``
+    # beside the manifest). None for tasks created before scores existed or
+    # whose score was never computed — the table shows a dash for those.
+    performance: ValidationScore | None = None
 
 
 @dataclass(frozen=True)

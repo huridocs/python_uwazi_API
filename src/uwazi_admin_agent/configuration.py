@@ -42,6 +42,8 @@ def _active_llm() -> tuple[ProviderSpec, str]:
 
 _LLM_PROVIDER, _LLM_MODEL = _active_llm()
 LLM_PROVIDER_NAME: str = _LLM_PROVIDER.name
+# The model id selected for that provider (shown beside the provider in the UI).
+LLM_MODEL_NAME: str = _LLM_MODEL
 # The label the operator sees: ``<provider>/<model>``.
 LLM_ACTIVE_MODEL: str = f"{LLM_PROVIDER_NAME}/{_LLM_MODEL}"
 

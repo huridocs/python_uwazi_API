@@ -68,6 +68,35 @@ _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
+def format_duration(seconds: float | None) -> str | None:
+    """Render a wall-clock duration for an operator (pure).
+
+    Short tasks read in seconds, minutes are added for minute-scale waits, and
+    hours lead once the task took an hour or more. ``None`` means the duration
+    was never recorded (e.g. a task created before measurement existed).
+    """
+    if seconds is None:
+        return None
+    total = max(0.0, float(seconds))
+    if total < 60:
+        return f"{total:.1f}s" if total < 10 else f"{total:.0f}s"
+    whole = int(round(total))
+    hours, remainder = divmod(whole, 3600)
+    minutes, secs = divmod(remainder, 60)
+    parts: list[str] = []
+    if hours:
+        parts.append(f"{hours}h")
+        if minutes:
+            parts.append(f"{minutes}m")
+        if secs:
+            parts.append(f"{secs}s")
+        return " ".join(parts)
+    parts.append(f"{minutes}m")
+    if secs:
+        parts.append(f"{secs}s")
+    return " ".join(parts)
+
+
 def _dump(model: Any | None) -> Any | None:
     """A Pydantic model as JSON-compatible data, or None when absent."""
     if model is None:
@@ -387,6 +416,10 @@ def build_run_debug_bundle(
             "test_set": _dump(validation_set),
             "score": _dump(validation_score),
         },
+        "task_creation": {
+            "duration_seconds": manifest.creation_duration_seconds,
+            "duration_readable": format_duration(manifest.creation_duration_seconds),
+        },
         "artifacts": {
             "run_files": list(run_files),
             "snapshot_count": snapshot_count,
@@ -409,5 +442,6 @@ __all__ = [
     "DEBUG_BUNDLE_SCHEMA",
     "DEBUG_BUNDLE_VERSION",
     "build_run_debug_bundle",
+    "format_duration",
     "render_run_debug_bundle",
 ]

@@ -39,6 +39,26 @@ from .state import (
 )
 
 
+def _performance_cells(score: Any) -> dict[str, Any]:
+    """The Performance cell's display/sort/tooltip values (pure).
+
+    A task without a score (including every task created before scores were
+    stored) shows an em dash and sorts with no value; one with a score shows
+    the same percentage the review page's Performance line uses.
+    """
+    if score is None:
+        return {"performance": "—", "performance_value": None, "performance_tooltip": ""}
+    tooltip = score.caption(score.property_name)
+    detail = score.detail()
+    if detail:
+        tooltip = f"{tooltip} · {detail}"
+    return {
+        "performance": score.value_text(),
+        "performance_value": score.value,
+        "performance_tooltip": tooltip,
+    }
+
+
 def _summary_to_row(run: RunSummary, instance: str) -> dict[str, Any]:
     claim_status = _run_in_flight(instance, run.run_id)
     status_value = claim_status or run.status.value
@@ -62,6 +82,7 @@ def _summary_to_row(run: RunSummary, instance: str) -> dict[str, Any]:
         # Uwazi: the manifest's touch_counts() already subtracts entities a
         # partial revert restored, and a fully reverted run counts zero.
         "affected": run.modified + run.deleted + run.created + run.rewired,
+        **_performance_cells(run.performance),
         "error": bool(run.error),
         "busy": _run_is_busy(instance, run.run_id),
     }
@@ -86,6 +107,7 @@ def _creating_to_row(name: str, stage: str = "", created_by: str = "") -> dict[s
         "created_ts": time.time(),
         "last_executed": "—",
         "affected": 0,
+        **_performance_cells(None),
         "error": False,
         "busy": True,
     }

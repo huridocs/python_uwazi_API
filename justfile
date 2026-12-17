@@ -34,5 +34,11 @@ real_test:
 start:
     docker compose up --build
 
+start_opencode_go:
+    LLM_PROVIDER=opencode \
+    OPENCODE_BASE_URL=https://opencode.ai/inference/go/openai/v1 \
+    OPENCODE_MODEL=deepseek-v4.1-flash \
+    docker compose up --build
+
 stop:
     docker compose down

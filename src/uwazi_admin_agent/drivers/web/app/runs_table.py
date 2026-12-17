@@ -74,10 +74,14 @@ def _columns() -> list[dict[str, Any]]:
             "sortable": True,
             "style": "min-width: 190px",
         },
-        # Creation time, NEWEST FIRST by default (the table's initial sort).
-        # ``field`` is the numeric epoch so a header click orders chronologically
-        # rather than lexically; the slot below prints the human timestamp.
-        {"name": "created", "label": "Created", "field": "created_ts", "align": "left", "sortable": True},
+        {
+            "name": "performance",
+            "label": "Performance",
+            "field": "performance_value",
+            "align": "right",
+            "sortable": True,
+            "style": "min-width: 110px",
+        },
         {
             "name": "created_by",
             "label": "Created by",
@@ -87,7 +91,10 @@ def _columns() -> list[dict[str, Any]]:
             "style": "max-width: 160px; white-space: normal; word-break: break-word",
         },
         {"name": "last_executed", "label": "Last execution", "field": "last_executed", "align": "left", "sortable": True},
-        {"name": "affected", "label": "Affected", "field": "affected", "align": "right", "sortable": True},
+        # Creation time, NEWEST FIRST by default (the table's initial sort).
+        # ``field`` is the numeric epoch so a header click orders chronologically
+        # rather than lexically; the slot below prints the human timestamp.
+        {"name": "created", "label": "Created", "field": "created_ts", "align": "left", "sortable": True},
         {"name": "actions", "label": "Actions", "field": "actions", "align": "center", "sortable": False},
     ]
 
@@ -163,6 +170,16 @@ def _build_runs_table() -> ui.table:
         """
         <q-td :props="props">
             <span class="text-no-wrap">{{ props.row.created }}</span>
+        </q-td>
+        """,
+    )
+    table.add_slot(
+        "body-cell-performance",
+        """
+        <q-td :props="props" class="text-right text-no-wrap">
+            <span v-if="props.row.performance_value !== null && props.row.performance_value !== undefined"
+                  :title="props.row.performance_tooltip">{{ props.row.performance }}</span>
+            <span v-else class="text-grey-6">{{ props.row.performance }}</span>
         </q-td>
         """,
     )

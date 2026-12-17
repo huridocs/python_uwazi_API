@@ -27,6 +27,7 @@ from uwazi_admin_agent.drivers.web.session import (
 )
 
 from ..header import brand_home, instance_badge
+from ..provider_dialog import provider_dialog
 from ..theme import FAVICON_SVG, install_theme
 from .broadcast import _refresh_rows_client_async
 from .login import _logout
@@ -52,6 +53,7 @@ def _build_page() -> None:
                         "Advanced…",
                         lambda: _open_review_bundle_import(page_instance_url()),
                     )
+                    ui.menu_item("Provider", provider_dialog)
                     ui.separator()
                     ui.menu_item("Log out", _logout)
 
@@ -61,9 +63,6 @@ def _build_page() -> None:
                 with ui.row().classes("uw-card-header w-full items-center justify-between no-wrap"):
                     with ui.column().classes("gap-0"):
                         ui.label("Tasks").classes("uw-card-title")
-                        ui.label(
-                            "Every task generated for this instance. Open one to review and accept its suggestions."
-                        ).classes("uw-card-subtitle")
                     # The row above the table: bulk Delete over the checkbox selection + New Task.
                     _selection_toolbar()
                 table = _build_runs_table()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -194,6 +195,10 @@ async def create_and_generate(
     worker thread is interrupted and the creation fails cleanly, with the
     abort recorded, instead of growing until the host OOM killer arrives.
     """
+    name = validate_run_name(name)
+    run_path = _paths(url).runs_path / name
+    is_new_task = not (run_path / "manifest.json").exists()
+    started = time.monotonic()
     watchdog = PassMemoryWatchdog().start()
     try:
         await _create_and_generate(
@@ -213,7 +218,27 @@ async def create_and_generate(
         )
     finally:
         watchdog.stop()
+        if is_new_task:
+            _stamp_creation_duration(url, name, time.monotonic() - started)
         rss_report("task creation finished")
+
+
+def _stamp_creation_duration(url: str, name: str, seconds: float) -> None:
+    """Persist the measured task-creation time on a newly created manifest.
+
+    Runs in the outer ``finally`` so every terminal path (success, incomplete
+    table, generation failure) records how long creation took. A task that
+    failed before its manifest was written has nothing to stamp.
+    """
+    try:
+        store = build_backup_store(url)
+        manifest = store.load_manifest(name)
+        manifest.creation_duration_seconds = round(max(0.0, float(seconds)), 3)
+        store.save_manifest(name, manifest)
+    except FileNotFoundError:
+        return
+    except Exception as exc:  # noqa: BLE001 — timing must never change the task outcome
+        logger.warning("could not record creation time for run {}: {}", name, exc)
 
 
 async def _create_and_generate(

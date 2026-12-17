@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
+from pathlib import Path
 
 import yaml
 
 from uwazi_admin_agent.adapters.audit_log_adapter import JsonlAuditLog
 from uwazi_admin_agent.adapters.sqlite_feedback_store import SqliteFeedbackStore
+from uwazi_admin_agent.adapters.validation_store import ValidationStore
 from uwazi_admin_agent.domain.audit_record import AuditRecord, AuditStep
 from uwazi_admin_agent.domain.instance_paths import InstancePaths
 from uwazi_admin_agent.domain.manifest import MigrationManifest
 from uwazi_admin_agent.domain.run_name import free_copy_name, validate_run_name
 from uwazi_admin_agent.domain.task_export import task_definition_row, tasks_csv
 from uwazi_admin_agent.domain.task_import import ImportedTask
+from uwazi_admin_agent.domain.validation import ValidationScore
 from uwazi_admin_agent.drivers.runtime import build_audit_log, build_backup_store
 from uwazi_admin_agent.drivers.web import operation_gate
 from uwazi_admin_agent.ports.audit_log_port import AuditLogPort
@@ -33,6 +36,19 @@ def _touch_counts(manifest: MigrationManifest) -> tuple[int, int, int, int]:
     return manifest.touch_counts()
 
 
+def _load_performance(run_path: Path) -> ValidationScore | None:
+    """Read a run's latest validation score, or None when it has none.
+
+    Backwards compatible with tasks produced before validation scores existed:
+    the score is an optional sidecar file (``validation_score.json``), and a
+    missing/unreadable one simply leaves the task without a score.
+    """
+    try:
+        return ValidationStore(run_path).load_score()
+    except Exception:  # noqa: BLE001 — a broken sidecar must never hide the task row
+        return None
+
+
 def list_runs(url: str) -> list[RunSummary]:
     """Return all persisted runs (skips folders whose manifest is unreadable).
 
@@ -42,6 +58,7 @@ def list_runs(url: str) -> list[RunSummary]:
     gets the store's own listing rather than a second, hidden policy.
     """
     store = build_backup_store(url)
+    runs_path = _paths(url).runs_path
     summaries: list[RunSummary] = []
     for run_id in store.list_runs():
         try:
@@ -62,6 +79,7 @@ def list_runs(url: str) -> list[RunSummary]:
                 rewired=rewired,
                 error=manifest.error,
                 created_by=manifest.created_by,
+                performance=_load_performance(runs_path / run_id),
             )
         )
     return summaries

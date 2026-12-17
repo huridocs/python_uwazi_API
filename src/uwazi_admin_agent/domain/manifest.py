@@ -113,6 +113,14 @@ class MigrationManifest(BaseModel):
             "before this field existed."
         ),
     )
+    creation_duration_seconds: float | None = Field(
+        default=None,
+        description=(
+            "Wall-clock seconds the task took to create (script generation, planning pass and "
+            "validation scoring). Recorded for new tasks only; None for tasks created before the "
+            "measurement existed."
+        ),
+    )
     prompt: str = Field(description="The operator's natural-language request that originated the run.")
     validated_prompt: str | None = Field(
         default=None,
