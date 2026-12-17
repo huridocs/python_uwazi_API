@@ -230,8 +230,11 @@ def _apply_drift_state(
         # does not say which Uwazi the table matches. The tooltip keeps the
         # full sentence.
         instance = instance_display_name(str(state.get("instance_url") or ""))
-        self_text = drift_compact_label(key, stored.detail, counts, instance) + drift_banner_time(stored.checked_at)
-        full_text = drift_banner_text(status=key, detail=stored.detail, counts=counts)
+        can_sync = bool(state.get("prompt_rebuild_allowed", True))
+        self_text = drift_compact_label(key, stored.detail, counts, instance, can_sync=can_sync) + drift_banner_time(
+            stored.checked_at
+        )
+        full_text = drift_banner_text(status=key, detail=stored.detail, counts=counts, can_sync=can_sync)
     label.text = self_text
     state["_drift_key"] = key
     label.style(replace=f"color: {_DRIFT_TEXT_COLORS.get(key, 'var(--uw-ink-tertiary)')};")
@@ -240,7 +243,8 @@ def _apply_drift_state(
         dot.style(f"background: {_DRIFT_DOT_COLORS.get(key, 'var(--uw-ink-muted)')};")
     tooltip = state.get("_drift_tooltip")
     if tooltip is not None and not tooltip.is_deleted:
-        hint = DRIFT_SYNC_HINT if key == "drifted" else DRIFT_CHECK_HINT
+        can_sync = bool(state.get("prompt_rebuild_allowed", True))
+        hint = DRIFT_SYNC_HINT if key == "drifted" and can_sync else DRIFT_CHECK_HINT
         tooltip.text = full_text + "\n" + hint
         tooltip.update()
 
@@ -1050,7 +1054,7 @@ def _drift_banner(state: dict[str, Any]) -> None:
             state["_drift_tooltip"] = ui.tooltip("")
         state["_drift_icon"].on("click", lambda: _drift_check_clicked(state))
         state["_drift_label"].on("click", lambda: _drift_label_clicked(state))
-        state["_drift_sync_button"] = (
+        sync_button = (
             ui.button(
                 icon="sync",
                 on_click=lambda: _sync_now_clicked(state),
@@ -1059,6 +1063,10 @@ def _drift_banner(state: dict[str, Any]) -> None:
             .classes("sync-button")
             .tooltip(DRIFT_SYNC_TOOLTIP)
         )
+        # Hidden when prompt rebuild is off: a sync re-runs the script over the
+        # current entities and can make paid LLM calls.
+        sync_button.set_visibility(bool(state.get("prompt_rebuild_allowed", True)))
+        state["_drift_sync_button"] = sync_button
 
     stored = get_drift_state(page_instance_url(), state["run_id"])
     in_flight = _operation_in_flight(state)
@@ -1080,9 +1088,10 @@ def _drift_label_clicked(state: dict[str, Any]) -> None:
 
     The label itself reads "… — Sync with Uwazi" when the table is out of date,
     so clicking it must sync; it used to run another check, which toasted the
-    same red verdict and never cleared it.
+    same red verdict and never cleared it. When prompt rebuild is off the sync
+    is unavailable, so the click only re-checks.
     """
-    if drift_label_action(str(state.get("_drift_key") or "")) == "sync":
+    if drift_label_action(str(state.get("_drift_key") or "")) == "sync" and state.get("prompt_rebuild_allowed", True):
         _sync_now_clicked(state)
     else:
         _drift_check_clicked(state)
@@ -1090,6 +1099,8 @@ def _drift_label_clicked(state: dict[str, Any]) -> None:
 
 def _sync_now_clicked(state: dict[str, Any]) -> None:
     """The banner's Sync button (defined in ``page``: ``core`` cannot import it)."""
+    if not state.get("prompt_rebuild_allowed", True):
+        return
     from .page import _update_table_clicked
 
     _update_table_clicked(state)

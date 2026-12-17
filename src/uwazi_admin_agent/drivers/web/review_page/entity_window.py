@@ -23,6 +23,7 @@ from uwazi_admin_agent.domain.select_values import (
     MULTISELECT_TYPE,
     catalog_labels,
     effective_selection,
+    labels_of,
     unpredicted_values,
     value_options,
 )
@@ -838,30 +839,92 @@ def _render_value(value: Any, property_type: str | None, titles: dict[str, str] 
     return full_value(value, property_type)
 
 
-def _relationship_summary(suggestion: Suggestion, titles: dict[str, str] | None = None) -> None:
-    """The relationship row's write summary: the accepted target titles (pure)."""
-    selected = relationship_selection(suggestion.proposed_value, suggestion.rejected_values, suggestion.selected_values)
-    unpredicted = [
-        shared_id
-        for shared_id in relationship_selection(suggestion.current_value, [], None)
-        if shared_id not in set(selected)
-    ]
-    if unpredicted:
-        _entity_value_label(
-            "Not predicted, will be removed when applied: "
-            + ", ".join(render_relationship([shared_id], titles) for shared_id in unpredicted),
-            "text-body2 text-orange-9",
+def _apply_summary_lines(
+    suggestion: Suggestion,
+    property_type: str | None,
+    titles: dict[str, str] | None = None,
+) -> list[str]:
+    """The apply button's tooltip lines for a select/multiselect/relationship row (pure).
+
+    These used to be printed under every picker in the detail window, which
+    buried the values under long comma-separated label lists. The tooltip keeps
+    them one hover away: what will be dropped, what was recommended, and what
+    the row will write.
+    """
+    lines: list[str] = []
+    if property_type in (SELECT_TYPE, MULTISELECT_TYPE):
+        selected = effective_selection(suggestion.proposed_value, suggestion.rejected_values, suggestion.selected_values)
+        unpredicted = unpredicted_values(suggestion.current_value, selected)
+        if unpredicted:
+            lines.append(f"Not predicted, will be removed when applied: {', '.join(unpredicted)}")
+        if property_type == MULTISELECT_TYPE:
+            recommended = [
+                option["label"]
+                for option in value_options(suggestion.proposed_value, suggestion.rejected_values, selected, [])
+                if option["recommended"]
+            ]
+            if recommended:
+                lines.append(f"Recommended: {', '.join(recommended)}")
+        lines.append(f"Will write: {', '.join(selected) or '— (nothing)'}")
+        return lines
+    if property_type == RELATIONSHIP_TYPE:
+        selected = relationship_selection(suggestion.proposed_value, suggestion.rejected_values, suggestion.selected_values)
+        unpredicted_ids = [
+            shared_id
+            for shared_id in relationship_selection(suggestion.current_value, [], None)
+            if shared_id not in set(selected)
+        ]
+        if unpredicted_ids:
+            lines.append(
+                "Not predicted, will be removed when applied: "
+                + ", ".join(render_relationship([shared_id], titles) for shared_id in unpredicted_ids)
+            )
+        recommended_ids = relationship_selection(suggestion.proposed_value, [], None)
+        if recommended_ids:
+            lines.append(
+                "Recommended: " + ", ".join(render_relationship([shared_id], titles) for shared_id in recommended_ids)
+            )
+        lines.append(
+            "Will write: " + (", ".join(render_relationship([shared_id], titles) for shared_id in selected) or "— (nothing)")
         )
-    recommended = relationship_selection(suggestion.proposed_value, [], None)
-    if recommended:
-        _entity_value_label(
-            "Recommended: " + ", ".join(render_relationship([shared_id], titles) for shared_id in recommended),
-            "text-caption text-grey-7",
-        )
-    _entity_value_label(
-        "Will write: " + (", ".join(render_relationship([shared_id], titles) for shared_id in selected) or "— (nothing)"),
-        "text-body2 text-teal",
-    )
+    return lines
+
+
+def _multivalue_labels(
+    values: Any,
+    property_type: str | None,
+    titles: dict[str, str] | None = None,
+) -> list[str]:
+    """The labels of a multi-valued value (multiselect or relationship), in order (pure)."""
+    if property_type == MULTISELECT_TYPE:
+        return labels_of(values)
+    if property_type == RELATIONSHIP_TYPE:
+        return [render_relationship([shared_id], titles) for shared_id in relationship_selection(values, [], None)]
+    return []
+
+
+def _entity_multivalue_value_label(
+    prefix: str,
+    values: Any,
+    property_type: str | None,
+    titles: dict[str, str] | None,
+    classes: str,
+) -> None:
+    """A frozen/current value line, rendering multi-valued labels as pills (UI).
+
+    A long multiselect value is a wall of comma-separated labels; one wrapping
+    pill per label keeps it scannable in the detail window.
+    """
+    labels = _multivalue_labels(values, property_type, titles)
+    if not labels:
+        _entity_value_label(f"{prefix}: {_render_value(values, property_type, titles)}", classes)
+        return
+    with ui.row().classes("items-center flex-wrap gap-1"):
+        ui.label(f"{prefix}:").classes(classes)
+        for label in labels:
+            ui.badge(label).props("outline color=grey-8 rounded").classes("text-caption").style(
+                "white-space: normal; overflow-wrap: anywhere; word-break: break-word; text-align: left"
+            )
 
 
 def _entity_value_label(text: str, classes: str) -> None:
@@ -1015,6 +1078,8 @@ def _entity_suggestions(
         classes = "w-full uw-subcard"
         if focus_property is not None and suggestion.property_name == focus_property:
             classes = "w-full uw-subcard bg-blue-1"
+        suggestion_property_type = property_types.get(suggestion.property_name or "")
+        apply_summary = _apply_summary_lines(suggestion, suggestion_property_type, titles)
         with ui.card().classes(classes):
             with ui.row().classes("w-full items-center justify-between no-wrap"):
                 with ui.column().classes("items-start no-wrap").style("min-width: 0"):
@@ -1033,7 +1098,7 @@ def _entity_suggestions(
                     if status_label:
                         ui.badge(status_label).props(f"color={sub_status_color(suggestion.status)}")
                     if _suggestion_is_runnable(suggestion) and is_selectable(suggestion.op):
-                        ui.button(
+                        apply_button = ui.button(
                             icon="play_arrow",
                             on_click=lambda s=suggestion: _run_refs(
                                 state,
@@ -1041,7 +1106,12 @@ def _entity_suggestions(
                                 [s.op],
                                 confirm=False,
                             ),
-                        ).props("flat dense color=primary").tooltip("Apply this property")
+                        ).props("flat dense color=primary")
+                        apply_tooltip = apply_button.tooltip(
+                            "\n".join(apply_summary) if apply_summary else "Apply this property"
+                        )
+                        if apply_summary:
+                            apply_tooltip.style("white-space: pre-line; max-width: 520px")
                     if sub_revertable(suggestion, in_place=sub_in_place):
                         ui.button(
                             icon="undo",
@@ -1056,8 +1126,11 @@ def _entity_suggestions(
                         ).props("flat dense color=indigo").tooltip("Revert this property to its backup value")
             if suggestion.op == MATCHED_OP:
                 property_type = property_types.get(suggestion.property_name or "")
-                _entity_value_label(
-                    f"Current value in Uwazi: {_render_value(suggestion.current_value, property_type, titles)}",
+                _entity_multivalue_value_label(
+                    "Current value in Uwazi",
+                    suggestion.current_value,
+                    property_type,
+                    titles,
                     "text-body2 text-grey-7",
                 )
                 _entity_value_label(
@@ -1070,8 +1143,11 @@ def _entity_suggestions(
                     # A test-set entity the script could not process: the frozen
                     # label is what the score compares against, so it must be
                     # visible even though nothing was proposed.
-                    _entity_value_label(
-                        f"Frozen value (test set): {_render_value(suggestion.current_value, property_type, titles)}",
+                    _entity_multivalue_value_label(
+                        "Frozen value (test set)",
+                        suggestion.current_value,
+                        property_type,
+                        titles,
                         "text-body2 text-grey-7",
                     )
                     _entity_value_label("Suggestion: — (nothing was proposed)", "text-body2 text-teal-9")
@@ -1091,15 +1167,17 @@ def _entity_suggestions(
             if suggestion.op in PROPERTY_OPS:
                 property_type = property_types.get(suggestion.property_name or "")
                 current_label = "Frozen value (test set)" if suggestion.is_validation else "Current value"
-                _entity_value_label(
-                    f"{current_label}: {_render_value(suggestion.current_value, property_type, titles)}",
+                _entity_multivalue_value_label(
+                    current_label,
+                    suggestion.current_value,
+                    property_type,
+                    titles,
                     "text-body2 text-grey-7",
                 )
                 if property_type == RELATIONSHIP_TYPE:
                     from .value_pickers import relationship_picker
 
                     relationship_picker(state, suggestion, titles, _suggestion_is_runnable(suggestion))
-                    _relationship_summary(suggestion, titles)
                 elif property_type == SELECT_TYPE:
                     from .value_pickers import select_catalog, single_select_picker
 
@@ -1112,16 +1190,6 @@ def _entity_suggestions(
                         select_catalog(suggestion),
                         selected,
                         _suggestion_is_runnable(suggestion),
-                    )
-                    unpredicted = unpredicted_values(suggestion.current_value, selected)
-                    if unpredicted:
-                        _entity_value_label(
-                            f"Not predicted, will be removed when applied: {', '.join(unpredicted)}",
-                            "text-body2 text-orange-9",
-                        )
-                    _entity_value_label(
-                        f"Will write: {', '.join(selected) or '— (nothing)'}",
-                        "text-body2 text-teal",
                     )
                 elif property_type == MULTISELECT_TYPE:
                     selected = effective_selection(
@@ -1163,19 +1231,6 @@ def _entity_suggestions(
                             f"{len(options):,} labels available — type in the field to search and add any of them.",
                             "text-caption text-grey-7",
                         )
-                    unpredicted = unpredicted_values(suggestion.current_value, selected)
-                    if unpredicted:
-                        _entity_value_label(
-                            f"Not predicted, will be removed when applied: {', '.join(unpredicted)}",
-                            "text-body2 text-orange-9",
-                        )
-                    recommended = [option["label"] for option in options if option["recommended"]]
-                    if recommended:
-                        _entity_value_label(f"Recommended: {', '.join(recommended)}", "text-caption text-grey-7")
-                    _entity_value_label(
-                        f"Will write: {', '.join(selected) or '— (nothing)'}",
-                        "text-body2 text-teal",
-                    )
                 else:
                     _entity_value_label(
                         f"Suggested value: {_render_value(suggestion.proposed_value, property_type, titles)}",

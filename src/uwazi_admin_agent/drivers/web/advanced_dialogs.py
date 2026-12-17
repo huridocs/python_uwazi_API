@@ -196,6 +196,9 @@ def review_advanced_dialog(state: dict[str, Any], run_id: str) -> None:
                     ui.notify(f"Failed to save advanced setting: {exc}", type="negative", multi_line=True)
                     return
                 state["prompt_rebuild_allowed"] = updated
+                sync_button = state.get("_drift_sync_button")
+                if sync_button is not None and not sync_button.is_deleted:
+                    sync_button.set_visibility(updated)
                 dialog.close()
                 ui.notify(
                     "Prompt rebuild enabled for this task"

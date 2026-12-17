@@ -1014,6 +1014,8 @@ def drift_compact_label(
     detail: str | None = None,
     counts: Mapping[str, int] | None = None,
     instance: str | None = None,
+    *,
+    can_sync: bool = True,
 ) -> str:
     """The header's short drift label for one verdict (pure).
 
@@ -1037,6 +1039,8 @@ def drift_compact_label(
         return label
     if status == "drifted":
         summary = drift_change_summary(counts)
+        if not can_sync:
+            return f"{summary} — sync disabled" if summary else "Out of date — sync disabled"
         return f"{summary} — Sync with Uwazi" if summary else "Out of date — Sync with Uwazi"
     return {
         "error": "Could not check",
@@ -1053,6 +1057,7 @@ def drift_banner_text(
     checking: bool = False,
     syncing: bool = False,
     counts: Mapping[str, int] | None = None,
+    can_sync: bool = True,
 ) -> str:
     """The full drift sentence shown in the header's tooltip (pure).
 
@@ -1068,6 +1073,8 @@ def drift_banner_text(
     if status == "drifted":
         summary = detail or drift_change_summary(counts)
         base = f"Out of date — {summary or 'Uwazi changed since the last sync'}."
+        if not can_sync:
+            return f"{base} Syncing is disabled for this task."
         return f"{base} Sync with Uwazi to update this table."
     text = {
         "unknown": "Not checked yet",
