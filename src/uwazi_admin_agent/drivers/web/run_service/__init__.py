@@ -110,6 +110,7 @@ from .review import (
     set_rejected_values,
     set_selected_values,
 )
+from .review_bundle import ReviewBundleExport, export_review_bundle, import_review_bundle
 from .review_pack import ReviewPackExport, export_review_pack, import_review_pack
 from .runs import (
     _resolve_titles,
@@ -119,12 +120,14 @@ from .runs import (
     delete_run,
     export_tasks_csv,
     get_execution_history,
+    get_prompt_rebuild_allowed,
     get_run,
     get_run_audit,
     get_run_results,
     get_table_update_time,
     list_runs,
     rename_run,
+    set_prompt_rebuild_allowed,
 )
 from .scope import (
     compile_task_scope,
@@ -185,6 +188,9 @@ __all__ = [
     "read_run_script",
     "get_run_debug_bundle",
     "PromptThreadDetail",
+    "ReviewBundleExport",
+    "export_review_bundle",
+    "import_review_bundle",
     "ReviewPackExport",
     "export_review_pack",
     "import_review_pack",
@@ -211,6 +217,8 @@ __all__ = [
     "_script_caps_budget",
     "_touch_counts",
     "list_runs",
+    "get_prompt_rebuild_allowed",
+    "set_prompt_rebuild_allowed",
     "get_run",
     "get_run_audit",
     "get_run_results",

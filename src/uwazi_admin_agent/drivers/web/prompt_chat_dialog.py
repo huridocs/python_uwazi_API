@@ -105,6 +105,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
     detach_feedback_for_turn,
     discard_pending_feedback,
     ensure_prompt_thread,
+    get_prompt_rebuild_allowed,
     list_pending_feedback,
     mark_prompt_thread_applied,
     read_run_script,
@@ -232,6 +233,7 @@ def prompt_chat_dialog(
     user = session_user()
     try:
         detail = ensure_prompt_thread(instance, run_id, user)
+        prompt_rebuild_allowed = get_prompt_rebuild_allowed(instance, run_id)
     except Exception as exc:  # noqa: BLE001
         ui.notify(f"Failed to load run: {exc}", type="negative", multi_line=True)
         return
@@ -255,6 +257,7 @@ def prompt_chat_dialog(
         # durable feedback store. Each "Fix the prompt" click adds one; nothing
         # is sent until the operator presses "Add all fixes to the prompt",
         # which turns them into ONE request so a single regeneration fixes them all.
+        "prompt_rebuild_allowed": prompt_rebuild_allowed,
         "corrections": [],
         "_correction_cards": [],
         "_pending_index": None,
@@ -290,19 +293,29 @@ def prompt_chat_dialog(
                     )
                     state["_send_button"] = send_button
 
+            run_button = None
+            spinner = None
+            status_label = None
             with run_area:
-                spinner = ui.spinner(size="sm", color="primary")
-                status_label = ui.label("").classes("text-caption text-grey-7")
-                run_button = ui.button(
-                    "Apply modifications",
-                    icon="play_arrow",
-                    on_click=lambda: _run_clicked(state, on_table_changed, on_run_started),
-                ).props("unelevated no-caps color=primary")
-            run_button.set_visibility(False)
-            spinner.set_visibility(False)
-            state["_run_button"] = run_button
-            state["_run_spinner"] = spinner
-            state["_run_status"] = status_label
+                if prompt_rebuild_allowed:
+                    spinner = ui.spinner(size="sm", color="primary")
+                    status_label = ui.label("").classes("text-caption text-grey-7")
+                    run_button = ui.button(
+                        "Apply modifications",
+                        icon="play_arrow",
+                        on_click=lambda: _run_clicked(state, on_table_changed, on_run_started),
+                    ).props("unelevated no-caps color=primary")
+                else:
+                    ui.label(
+                        "You can keep adding prompt explanations and fixes here. Rebuilding the script and "
+                        "review table from the prompt is disabled for this task."
+                    ).classes("text-caption text-grey-7 q-pa-sm")
+            if run_button is not None:
+                run_button.set_visibility(False)
+                spinner.set_visibility(False)
+                state["_run_button"] = run_button
+                state["_run_spinner"] = spinner
+                state["_run_status"] = status_label
 
             _load_persisted_context(state, detail)
             if correction is not None:
@@ -330,7 +343,8 @@ def prompt_chat_dialog(
             return  # Shift+Enter: leave the newline in the textarea
         _send(state, request_input)
 
-    request_input.on("keydown.enter", _on_enter)
+    if request_input is not None:
+        request_input.on("keydown.enter", _on_enter)
 
     dialog.open()
 
@@ -969,7 +983,7 @@ def _run_clicked(
     on_run_started: Callable[[], None] | None = None,
 ) -> None:
     """The Apply button: regenerate the script from the whole chat and reconcile."""
-    if state["busy"] or not state["dirty"]:
+    if state["busy"] or not state["dirty"] or not state.get("prompt_rebuild_allowed", True):
         return
     budget = build_budget(_regeneration_estimate(state["run_id"]))
     _start_run(state, on_table_changed, budget, on_run_started)
@@ -991,6 +1005,13 @@ def _start_run(
     """
     instance = page_instance_url()
     run_id = state["run_id"]
+    if not state.get("prompt_rebuild_allowed", True):
+        _notify_instance(
+            instance,
+            "Rebuilding the review table from the prompt is disabled for this task.",
+            type_="warning",
+        )
+        return
     if not try_claim_run(instance, run_id, "regenerating"):
         _notify_instance(instance, run_claim_text(run_claim(instance, run_id)), type_="warning", multi_line=True)
         return

@@ -1235,9 +1235,9 @@ def _entity_fix_prompt_button(
                 icon="edit_note",
                 on_click=lambda: _fix_prompt_clicked(state, corrections[0]),
             ).props("unelevated color=grey-8 size=md").tooltip(
-                "Explain why this value is wrong and regenerate the script from the correction"
+                "Explain why this value is wrong; the prompt is updated when the task is rebuilt"
             )
-        else:
+        elif corrections:
             with ui.dropdown_button(
                 "Fix the prompt",
                 icon="edit_note",

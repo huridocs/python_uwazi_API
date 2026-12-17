@@ -87,6 +87,7 @@ class TaskPayload(TypedDict, total=False):
     entity_dates: dict[str, Any] | None
     script_llm: dict[str, Any] | None
     connect_sid: str
+    prompt_rebuild_allowed: bool
 
 
 REQUIRED_PAYLOAD_KEYS: tuple[str, ...] = ("url", "name", "prompt", "user", "password")

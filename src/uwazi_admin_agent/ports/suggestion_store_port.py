@@ -96,6 +96,11 @@ class SuggestionStorePort(ABC):
         ...
 
     @abstractmethod
+    def list_suggestions(self, run_id: str) -> list[Suggestion]:
+        """Every suggestion row of one run, in store order (review-bundle export)."""
+        ...
+
+    @abstractmethod
     def applied_rows_for(self, run_id: str, shared_ids: list[str] | None = None) -> list[Suggestion]:
         """APPLIED rows of a run, optionally narrowed to sharedIds."""
         ...

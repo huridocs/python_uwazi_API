@@ -97,6 +97,7 @@ class ImportedTask:
     entity_dates: EntityDateScope | None = None
     llm_budget: LlmBudget | None = None
     script_llm: ScriptLlmConfig | None = None
+    prompt_rebuild_allowed: bool = True
 
 
 def imported_manifest(
@@ -131,6 +132,7 @@ def imported_manifest(
         entity_dates=task.entity_dates,
         llm_budget=task.llm_budget,
         script_llm=task.script_llm,
+        prompt_rebuild_allowed=task.prompt_rebuild_allowed,
     )
 
 

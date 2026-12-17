@@ -93,6 +93,7 @@ def get_run(url: str, run_id: str) -> RunDetail:
         script_llm=manifest.script_llm,
         validation_config=manifest.validation_config,
         entity_dates=manifest.entity_dates,
+        prompt_rebuild_allowed=manifest.prompt_rebuild_allowed,
     )
 
 
@@ -167,6 +168,7 @@ def copy_task(
         entity_dates=manifest.entity_dates,
         llm_budget=manifest.llm_budget,
         script_llm=manifest.script_llm,
+        prompt_rebuild_allowed=manifest.prompt_rebuild_allowed,
     )
     create_not_planned_tasks(
         url,
@@ -176,6 +178,34 @@ def copy_task(
         store=store,
     )
     return new_name
+
+
+def get_prompt_rebuild_allowed(
+    url: str,
+    run_id: str,
+    *,
+    backup_store: BackupStorePort | None = None,
+) -> bool:
+    """Whether this task may regenerate its script/review table from the prompt."""
+    run_id = validate_run_name(run_id)
+    manifest = (backup_store or build_backup_store(url)).load_manifest(run_id)
+    return bool(manifest.prompt_rebuild_allowed)
+
+
+def set_prompt_rebuild_allowed(
+    url: str,
+    run_id: str,
+    allowed: bool,
+    *,
+    backup_store: BackupStorePort | None = None,
+) -> bool:
+    """Persist the advanced per-task prompt-rebuild switch; return its new value."""
+    run_id = validate_run_name(run_id)
+    store = backup_store or build_backup_store(url)
+    manifest = store.load_manifest(run_id)
+    manifest.prompt_rebuild_allowed = bool(allowed)
+    store.save_manifest(run_id, manifest)
+    return manifest.prompt_rebuild_allowed
 
 
 def get_run_audit(url: str, run_id: str) -> list[AuditRecord]:

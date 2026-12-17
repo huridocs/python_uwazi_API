@@ -108,6 +108,7 @@ class TaskRequest:
     task_scope: TaskScopeConfig | None = None
     entity_dates: EntityDateScope | None = None
     script_llm: ScriptLlmConfig | None = None
+    prompt_rebuild_allowed: bool = True
 
     def payload(self) -> TaskPayload:
         """The JSON-shaped stdin document (secrets travel over the pipe, not argv)."""
@@ -124,6 +125,7 @@ class TaskRequest:
             "entity_dates": _jsonable(self.entity_dates),
             "script_llm": _jsonable(self.script_llm),
             "connect_sid": self.connect_sid,
+            "prompt_rebuild_allowed": self.prompt_rebuild_allowed,
         }
 
 

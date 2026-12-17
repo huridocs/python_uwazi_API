@@ -81,6 +81,7 @@ class RunDetail:
     validation_config: Any | None = None
     script_llm: ScriptLlmConfig | None = None
     entity_dates: Any | None = None
+    prompt_rebuild_allowed: bool = True
 
 
 @dataclass(frozen=True)

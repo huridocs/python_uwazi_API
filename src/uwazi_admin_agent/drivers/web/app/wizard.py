@@ -1177,6 +1177,7 @@ def _start_generation(
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
     task_scope: TaskScopeConfig | None = None,
+    prompt_rebuild_allowed: bool = True,
 ) -> None:
     """Register the in-flight placeholder + notification and launch generation.
 
@@ -1215,6 +1216,7 @@ def _start_generation(
             entity_dates,
             script_llm,
             task_scope=task_scope,
+            prompt_rebuild_allowed=prompt_rebuild_allowed,
         ),
         name=f"generate {name}",
     )
@@ -1369,6 +1371,7 @@ async def _do_generate(
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
     task_scope: TaskScopeConfig | None = None,
+    prompt_rebuild_allowed: bool = True,
 ) -> None:
     def _on_stage(stage: str) -> None:
         """Publish the worker's live stage on the run's claim.
@@ -1403,6 +1406,7 @@ async def _do_generate(
                 task_scope=task_scope,
                 entity_dates=entity_dates,
                 script_llm=script_llm,
+                prompt_rebuild_allowed=prompt_rebuild_allowed,
             ),
             on_stage=_on_stage,
             on_wait=_on_wait,

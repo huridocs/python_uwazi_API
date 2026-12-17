@@ -275,6 +275,15 @@ class MigrationManifest(BaseModel):
             "(feedback.db). None when no structured prompt version was created yet."
         ),
     )
+    prompt_rebuild_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether the prompt-improvement chat may regenerate the script and rebuild the "
+            "review table from the prompt. The advanced task setting turns this off so users "
+            "can still add prompt explanations/fixes (they remain pending) while the expensive "
+            "rebuild button is hidden and refused."
+        ),
+    )
 
     def reset_touch_set(self) -> None:
         """Clear the touch-set lists in place (re-execute entry point).

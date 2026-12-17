@@ -40,6 +40,11 @@ class ReadsMixin:
         rows = self._query("SELECT * FROM suggestion WHERE id = ?", (suggestion_id,))
         return _row_to_suggestion(rows[0]) if rows else None
 
+    def list_suggestions(self, run_id: str) -> list[Suggestion]:
+        """Every suggestion row of one run, in store order (used by review-bundle export)."""
+        rows = self._query("SELECT * FROM suggestion WHERE run_id = ? ORDER BY id", (run_id,))
+        return [_row_to_suggestion(row) for row in rows]
+
     def applied_rows_for(self, run_id: str, shared_ids: list[str] | None = None) -> list[Suggestion]:
         """Every still-APPLIED row of a run (optionally narrowed to sharedIds).
 

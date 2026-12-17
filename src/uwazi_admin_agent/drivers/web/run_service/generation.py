@@ -183,6 +183,7 @@ async def create_and_generate(
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
     task_scope: TaskScopeConfig | None = None,
+    prompt_rebuild_allowed: bool = True,
 ) -> None:
     """Run the WHOLE task creation under one memory watchdog.
 
@@ -208,6 +209,7 @@ async def create_and_generate(
             entity_dates=entity_dates,
             script_llm=script_llm,
             task_scope=task_scope,
+            prompt_rebuild_allowed=prompt_rebuild_allowed,
         )
     finally:
         watchdog.stop()
@@ -227,6 +229,7 @@ async def _create_and_generate(
     entity_dates: EntityDateScope | None = None,
     script_llm: ScriptLlmConfig | None = None,
     task_scope: TaskScopeConfig | None = None,
+    prompt_rebuild_allowed: bool = True,
 ) -> None:
     """Write the prompt + active-run pointer, then generate the script + the table.
 
@@ -279,6 +282,7 @@ async def _create_and_generate(
         created_by = pending.created_by
         prompt_thread_id = pending.prompt_thread_id
         prompt_version_id = pending.prompt_version_id
+        prompt_rebuild_allowed = pending.prompt_rebuild_allowed
         if entity_dates is None:
             # Re-planning an existing task keeps its scope (retry/sync/import).
             entity_dates = pending.entity_dates
@@ -409,6 +413,7 @@ async def _create_and_generate(
             entity_dates=entity_dates,
             prompt_thread_id=prompt_thread_id,
             prompt_version_id=prompt_version_id,
+            prompt_rebuild_allowed=prompt_rebuild_allowed,
         )
         runtime.backup_store.save_manifest(name, manifest)
         raise GenerateError(message) from exc
@@ -434,6 +439,7 @@ async def _create_and_generate(
         entity_dates=entity_dates,
         prompt_thread_id=prompt_thread_id,
         prompt_version_id=prompt_version_id,
+        prompt_rebuild_allowed=prompt_rebuild_allowed,
     )
     runtime.backup_store.save_manifest(name, manifest)
 
@@ -763,12 +769,14 @@ async def regenerate_from_chat(
     )
     from .validation import holdout_ids as run_holdout_ids
 
+    backup_store = build_backup_store(url)
+    manifest = backup_store.load_manifest(run_id)
+    if not manifest.prompt_rebuild_allowed:
+        raise GenerateError("Rebuilding the review table from the prompt is disabled for this task.")
     feedback_store = build_feedback_store(url)
     if feedback_store.get_thread(thread_id) is None:
         raise GenerateError("The prompt conversation could not be found.")
     history = feedback_store.list_messages(thread_id)
-    backup_store = build_backup_store(url)
-    manifest = backup_store.load_manifest(run_id)
     run_path = _paths(url).runs_path / run_id
     manifest_dirty = False
     task_scope = task_scope_from_dict(manifest.task_scope)

@@ -303,6 +303,7 @@ def _rowmenu_retry(run_id: str) -> None:
         script_llm=detail.script_llm,
         entity_dates=detail.entity_dates,
         task_scope=retry_task_scope,
+        prompt_rebuild_allowed=detail.prompt_rebuild_allowed,
     )
 
 

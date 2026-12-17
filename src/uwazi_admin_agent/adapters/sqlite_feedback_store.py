@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -828,16 +828,30 @@ class SqliteFeedbackStore:
             self._conn.commit()
             return clones
 
-    def import_feedback(self, entries: Sequence[FeedbackEntry], run_id: str) -> list[FeedbackEntry]:
-        """Import portable feedback under ``run_id``; local suggestion links are cleared."""
+    def import_feedback(
+        self,
+        entries: Sequence[FeedbackEntry],
+        run_id: str,
+        *,
+        suggestion_id_map: Mapping[int, int] | None = None,
+    ) -> list[FeedbackEntry]:
+        """Import portable feedback under ``run_id``.
+
+        Prompt conversation links are cleared. ``suggestion_id_map`` remaps a
+        source review row's local id to the destination row id; without it the
+        suggestion link is cleared exactly as before.
+        """
         imported: list[FeedbackEntry] = []
         with self._lock:
             for entry in entries:
+                suggestion_id = None
+                if suggestion_id_map is not None and entry.suggestion_id is not None:
+                    suggestion_id = suggestion_id_map.get(entry.suggestion_id)
                 copy = entry.model_copy(
                     update={
                         "id": None,
                         "run_id": run_id,
-                        "suggestion_id": None,
+                        "suggestion_id": suggestion_id,
                         "prompt_thread_id": None,
                         "prompt_turn_id": None,
                         "prompt_version_id": None,

@@ -13,6 +13,7 @@ from loguru import logger
 from nicegui import app, context, ui
 
 from uwazi_admin_agent.drivers.links import startup_login_links
+from uwazi_admin_agent.drivers.web.advanced_dialogs import import_review_bundle_dialog
 from uwazi_admin_agent.drivers.web.host_guard import assert_safe_bind, cookie_https_only
 from uwazi_admin_agent.drivers.web.instances import INSTANCE_URLS, page_link
 from uwazi_admin_agent.drivers.web.run_service import (
@@ -47,6 +48,11 @@ def _build_page() -> None:
             instance_badge()
             with ui.button(icon="menu").props("flat round"):
                 with ui.menu():
+                    ui.menu_item(
+                        "Advanced…",
+                        lambda: _open_review_bundle_import(page_instance_url()),
+                    )
+                    ui.separator()
                     ui.menu_item("Log out", _logout)
 
     with ui.column().classes("w-full items-center"):
@@ -118,6 +124,20 @@ def _build_page() -> None:
         </script>
         """
     )
+
+
+def _open_review_bundle_import(instance: str) -> None:
+    """Open the Advanced review-bundle import dialog and refresh the table."""
+
+    def on_imported(_name: str) -> None:
+        try:
+            from .broadcast import _broadcast_rows
+
+            _broadcast_rows(instance)
+        except Exception:  # noqa: BLE001 — the import succeeded; the broadcast is best-effort
+            logger.exception("review-bundle import broadcast failed")
+
+    import_review_bundle_dialog(instance, on_imported)
 
 
 def app_page(instance_url: str) -> None:

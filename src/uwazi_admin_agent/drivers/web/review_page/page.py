@@ -9,6 +9,7 @@ from typing import Any
 from nicegui import background_tasks, context, ui
 
 from uwazi_admin_agent.domain.manifest import RunStatus
+from uwazi_admin_agent.drivers.web.advanced_dialogs import review_advanced_dialog
 from uwazi_admin_agent.drivers.web.header import brand_home, instance_badge
 from uwazi_admin_agent.drivers.web.instances import page_link
 from uwazi_admin_agent.drivers.web.operation_gate import (
@@ -352,6 +353,7 @@ def _build_page(run_id: str) -> None:
         "_expanded": set(),
         # Set while a filter control is reset programmatically.
         "_suppress_filter_events": False,
+        "prompt_rebuild_allowed": detail.prompt_rebuild_allowed,
     }
 
     with ui.header().classes("uw-header items-center justify-between"):
@@ -515,6 +517,8 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
             if has_script:
                 _menu_item("code", "Show script", lambda: script_dialog(run_id))
             _menu_item("bug_report", "Show debug bundle", lambda: debug_bundle_dialog(run_id))
+            ui.separator()
+            _menu_item("tune", "Advanced…", lambda: review_advanced_dialog(state, run_id))
             ui.separator()
             _menu_item("arrow_back", "Back to tasks", lambda: ui.navigate.to(page_link("/app")))
     button.on("click", menu.open)

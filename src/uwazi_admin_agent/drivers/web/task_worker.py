@@ -211,6 +211,7 @@ def _arguments(payload: TaskPayload) -> dict[str, Any]:
         "task_scope": model(TaskScopeConfig, payload.get("task_scope"), "task_scope"),
         "entity_dates": model(EntityDateScope, payload.get("entity_dates"), "entity_dates"),
         "script_llm": model(ScriptLlmConfig, payload.get("script_llm"), "script_llm"),
+        "prompt_rebuild_allowed": bool(payload.get("prompt_rebuild_allowed", True)),
     }
 
 
