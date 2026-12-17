@@ -26,6 +26,7 @@ from uwazi_admin_agent.domain.validation_selector import (
     build_selector_request,
     build_task_scope_selector_request,
     selector_entity_dicts,
+    selector_result_limit,
     selector_shared_ids,
 )
 from uwazi_admin_agent.use_cases.validation_sampling import resolve_validation_set
@@ -149,7 +150,7 @@ def test_the_selector_request_names_the_constraints_it_must_respect() -> None:
     assert "{instance_schema}" in SELECTOR_SYSTEM_PROMPT
 
 
-def test_the_task_scope_selector_request_names_the_condition_and_has_no_cap() -> None:
+def test_the_task_scope_selector_request_names_the_condition_and_its_limit_contract() -> None:
     request = build_task_scope_selector_request(
         "court is Kigali",
         template_names=["Judgment"],
@@ -161,11 +162,21 @@ def test_the_task_scope_selector_request_names_the_condition_and_has_no_cap() ->
     assert "court is Kigali" in request
     assert "Judgment" in request
     assert "states (select)" in request
-    assert "does not cap results" in request
-    assert "keeps at most" not in request
+    assert "does NOT apply a sample cap" in request
+    assert "does NOT trim or top up" in request
+    assert "`result_limit = N`" in request
     assert "Measured property" not in request
     assert "TASK POPULATION" not in request
+    assert "`result_limit = N`" in TASK_SCOPE_SYSTEM_PROMPT
     assert "{instance_schema}" in TASK_SCOPE_SYSTEM_PROMPT
+
+
+def test_selector_result_limit_accepts_only_positive_integers() -> None:
+    assert selector_result_limit(100) == 100
+    assert selector_result_limit(" 100 ") == 100
+    assert selector_result_limit(1) == 1
+    for value in (None, True, False, 0, -1, "0", "-1", "ten", "", 1.5):
+        assert selector_result_limit(value) is None
 
 
 def test_the_selector_prompt_never_asks_for_the_requested_size_as_a_limit() -> None:

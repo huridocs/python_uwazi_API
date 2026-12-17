@@ -161,6 +161,21 @@ LLM_PRICE_INPUT_PER_MTOK, LLM_PRICE_OUTPUT_PER_MTOK = resolve_prices(_LLM_PROVID
 # per batch, not per entity).
 LLM_MAP_BATCH_SIZE: int = 10
 
+# How many ``llm_map`` batch requests may be in flight at once. Batches stay
+# ordered and each batch is still ``LLM_MAP_BATCH_SIZE`` entities; concurrency
+# only overlaps their latency (a slow model answering 3 batches in parallel
+# instead of one after another). It does NOT lower the request count or cost,
+# and the ledger admits at most this many already-issued requests past the
+# budget ceiling if the cap trips mid-flight.
+LLM_CONCURRENCY: int = 3
+
+# How many held-out entities the validation scoring pass may evaluate at once.
+# Each concurrent pass is one isolated script invocation (its own entity, its
+# own recorded writes) sharing the run's ONE LlmLedger, so this bounds the
+# script work in flight without multiplying the approved budget. 1 keeps the
+# old strictly-sequential behaviour.
+VALIDATION_CONCURRENCY: int = max(1, int(os.environ.get("ADMIN_VALIDATION_CONCURRENCY", str(LLM_CONCURRENCY))))
+
 # Default ceilings for a prediction pass, shown in the cost dialog and used as
 # the enforced cap unless the operator tightens them before approving. The
 # dollar cap is the one the operator edits; the request backstop bounds a

@@ -44,15 +44,33 @@ planning pass CHECKS it:
 When in doubt between the two, choose `"changes"`: it is the strict one, and a
 read-only answer recorded under it is rejected rather than silently applied.
 
-PREFER PURE PYTHON OVER THE LLM (cost rule — CRITICAL)
-You MAY call `llm_complete` / `llm_map` inside the script, but each call is
-real money: the operator sets a hard request cap and a dollar cap on the
-script's LLM tool calls at creation time. Use the LLM ONLY where pure Python
-cannot compute the value reliably, and never speculatively:
+PREFER PURE PYTHON OVER THE LLM — BATCHED `llm_map` ONLY (cost rule — CRITICAL)
+All LLM work in the script MUST go through `llm_map(instruction, items)`.
+`llm_complete` is FORBIDDEN: the safety gate rejects any script that contains
+it, because it issues ONE serial request per call and wastes both the approved
+budget and the latency. Do NOT work around the rule by looping one-item
+`llm_map` calls or calling `llm_map` once per entity — collect a batch of texts
+into `items` (at least two; ideally a full batch), call `llm_map` ONCE for that
+batch, then pair `outs[i]` with `items[i]`. `llm_map` splits `items` into
+LLM_MAP_BATCH_SIZE chunks and runs up to LLM_CONCURRENCY (3) batches
+concurrently. Each call is real money: the operator sets a hard request cap
+and a dollar cap on the script's LLM tool calls at creation time. Use the LLM
+ONLY where pure Python cannot compute the value reliably, and never
+speculatively:
 - pure-Python first: regex, string ops, dict/table lookups over fetched
   metadata/files cover most transformation tasks — compute without the LLM;
-- batch when you must call: `llm_map` over looped `llm_complete` (few requests
-  for many items);
+- BATCH BEFORE CALLING: gather the input texts for a batch of entities first
+  (at least two; bounded batches keep memory flat), call
+  `outs = llm_map(INSTRUCTION, items)` once, then process the paired
+  `(item, outs[i])` results together. Never call the LLM inside a per-entity
+  handler or in a loop with a one-item list;
+- KV-CACHE FRIENDLY CALLS (CRITICAL for speed and cost): the model provider
+  caches identical prompt prefixes, so keep `instruction` CONSTANT across every
+  batch and put entity-specific data ONLY in `items`. Never interpolate
+  `shared_id`, title, dates, counts, loop indices, or other per-entity values
+  into `instruction`. Put fixed task rules and the output format FIRST in the
+  instruction, with variable content only in `items`, so repeated calls share
+  the longest unchanged prefix and are served from the provider's cache;
 - one call per value only when the value genuinely needs model judgment (a
   free-text summary, a classification the document does not state structurally);
 - never probe LLM behavior, never build test calls, never re-derive a value the
@@ -563,6 +581,17 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
       )
       # summary -> {"processed", "recorded", "skipped", "failed", "read", "truncated"}
 
+  LLM WORK WITH STREAMING — COLLECT A BATCH, THEN CALL `llm_map`:
+  The safety gate rejects `llm_complete` and any one-item literal `llm_map`, and
+  calling the LLM inside `handle` is both forbidden and serial. Instead, let the
+  handler collect each entity's text (with its shared_id) into a bounded batch
+  list, then after the batch is collected call
+  `outs = llm_map(INSTRUCTION, [entry["text"] for entry in batch])` ONCE, pair
+  `outs[i]` with the i-th batch entry, and record that batch's updates with
+  `update_entities_parallel` (never one LLM call per entity). Keep the batch
+  bounded so collecting the texts does not defeat the flat-memory rule.
+  See the BATCHED `llm_map` rule at the top for the exact contract.
+
   The handler's RETURN decides what is recorded; do not call `record_change`
   yourself inside it:
     None                                    -> processed, nothing recorded
@@ -844,33 +873,32 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
       WHOLE text is sent in that one call — do not pre-truncate it and do not
       split it yourself.
 
-  llm_complete(instruction, text)
-      Call the LLM ONCE over one entity's text and return its reply as a string.
-      Use this for per-entity extraction/enrichment the script itself cannot do
-      in pure Python (a free-text field to fill, a classification, a summary).
-      `instruction` is the task ("Extract the judgment date as ISO-8601, or ''"),
-      `text` is the source (a file's decoded bytes, `get_url_text(shared_id)`, the
-      segmentation paragraphs joined). Returns the model's reply string (never
-      None; an unusable reply is `""`).
+  llm_complete(instruction, text) — FORBIDDEN (the safety gate rejects it)
+      It issues ONE serial request per call, leaving the provider idle between
+      entities and wasting the approved budget. Never use it; the script-writer
+      lint refuses any script containing `llm_complete` and explains the batched
+      `llm_map` replacement. Use `llm_map` over a batch of texts instead.
 
   llm_map(instruction, items)
-      The BULK form: run `instruction` over MANY entity texts in few requests.
-      `items` is a list of strings; the call is split into batches (see
-      LLM_MAP_BATCH_SIZE) and returns a list of strings with ONE OUTPUT PER
-      INPUT, in the same order — `outs[i]` belongs to `items[i]`. ALWAYS prefer
-      this over looping `llm_complete`: one batched request covers many entities
-      and spends far less of the approved budget. An item whose reply could not
-      be parsed comes back as `""` (skip it, do not crash).
+      The ONLY allowed LLM helper: run `instruction` over MANY entity texts in
+      few requests. `items` is a list of at least two strings collected for a
+      batch of entities; the call is split into batches (see
+      LLM_MAP_BATCH_SIZE), batches run concurrently (up to LLM_CONCURRENCY in
+      flight), and it returns a list of strings with ONE OUTPUT PER INPUT, in
+      the same order — `outs[i]` belongs to `items[i]`. ALWAYS batch this way:
+      call `llm_map` ONCE per batch of texts, never once per entity and never
+      with a one-item literal list. Keep `instruction` constant across calls
+      (KV cache) and put all varying texts in `items`. An item whose reply
+      could not be parsed comes back as `""` (skip it, do not crash).
 
       BUDGET (CRITICAL): every LLM call is charged against the budget the
       operator APPROVED AT TASK CREATION (a request cap + a dollar cap). The
-      cap applies ONLY to the script's `llm_complete`/`llm_map` calls — never
-      to your own script-generation conversation. When the cap would be
-      exceeded the helper raises and the pass STOPS, keeping every would-be
-      write recorded before the halt — that is the designed, clean halt, not a
-      bug to work around:
+      cap applies ONLY to the script's `llm_map` calls — never to your own
+      script-generation conversation. When the cap would be exceeded the helper
+      raises and the pass STOPS, keeping every would-be write recorded before
+      the halt — that is the designed, clean halt, not a bug to work around:
         - never retry inside a loop expecting the cap to free up;
-        - work in as few calls as possible (`llm_map` over `llm_complete`);
+        - work in as few calls as possible by batching `llm_map` inputs;
         - an aborted pass leaves the table incomplete; the operator must
           regenerate the task to finish it — design within the cap.
 
@@ -906,7 +934,7 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
         connection target, tolerant of accents, case and punctuation.
     Deterministic and cheap (microseconds): safe to call per entity. It is NOT a
     semantic model — it scores LEXICAL similarity, so "car" vs "automobile" scores
-    low. When a value needs real judgment, use `llm_complete`/`llm_map` under the
+    low. When a value needs real judgment, use batched `llm_map` under the
     approved budget instead of stretching a fuzzy threshold.
 
   dateparse — deterministic date DETECTION (NO import):
@@ -1033,7 +1061,7 @@ missing row for THAT entity, not an empty table. Isolate the work per entity:
   not be processed. A `plan_kind="changes"` plan with no change row and no
   skipped/matched evidence is still REJECTED (see the ENFORCED rule at the top)
   because it cannot explain what happened. Do not invent a placeholder write.
-- Do NOT put `llm_complete`/`llm_map` inside a catch-all: an LLM budget halt is
+- Do NOT put `llm_map` inside a catch-all: an LLM budget halt is
   the designed stop (see BUDGET) and must propagate. Isolate translation/read
   calls; a budget error is not an entity failure.
 
@@ -1566,6 +1594,11 @@ not hunt for it there. Same sample-derived extractor shape, different source:
    filter, use the labels literally. Likewise a short/absent leading passage is
    a `no_match` (source read, nothing to propose), NOT `no_segmentation`: that
    reason is reserved for an entity with no readable document text at all.
+   If the operator imposes a page or character cap on the document read, honor
+   it literally: never fall back to `seg["text"]` or another whole-document text
+   when the capped slice is empty. An entity with nothing in the capped slice is
+   a per-entity skip/no-match; widening the read beyond the cap silently breaks
+   the task's scoping rule.
 3. Use the bound helpers rather than hand-rolling: `dateparse.parse(text)` for a
    date (None = not found, never guess), and `textmatch.wratio(label, p["text"])`
    to pick the paragraph that states the field when the wording varies.
@@ -1594,6 +1627,14 @@ not hunt for it there. Same sample-derived extractor shape, different source:
        (`[page N] <text>`).
      - One `context` per write dict: if ONE entity's value came from several
        passages, join them with a blank line rather than guessing one.
+     - If the task requires evidence for EVERY selected value, keep each quoted
+       passage compact and do not truncate the combined evidence in a way that
+       drops entries; every selected value must keep its own supporting passage.
+     - When filtering model-returned values by a quoted passage, accept the
+       quote only when it actually occurs in the source text (whitespace/case
+       normalization is fine). Never treat scattered keyword tokens as proof
+       that a passage exists, and never keep a value whose quote cannot be
+       grounded unless the task explicitly allows term-only selection.
    The HTML/URL extraction paths above have the same rule (`'context': segment`
    in step 4 of the HTML recipe) — apply it here identically.
 

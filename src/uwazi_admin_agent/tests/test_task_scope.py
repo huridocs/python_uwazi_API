@@ -278,6 +278,63 @@ def test_filter_mode_fetches_unread_ids_in_bounded_chunks() -> None:
     assert sorted(sid for call in api.by_id_calls for sid in call) == sorted(selector_ids)
 
 
+def test_filter_result_limit_caps_after_source_preconditions_so_buffer_fills_quota() -> None:
+    api = InMemoryEntityApi([_entity("good-1"), _entity("bad"), _entity("good-2"), _entity("good-3")])
+    raw_repo = _InMemoryRawEntityRepository(
+        {
+            "good-1": {
+                "documents": [{"_id": "f-good-1", "originalname": "a.pdf", "filename": "f-good-1", "language": "eng"}]
+            },
+            "bad": {"documents": [{"_id": "f-bad", "originalname": "b.pdf", "filename": "f-bad", "language": "eng"}]},
+            "good-2": {
+                "documents": [{"_id": "f-good-2", "originalname": "c.pdf", "filename": "f-good-2", "language": "eng"}]
+            },
+            "good-3": {
+                "documents": [{"_id": "f-good-3", "originalname": "d.pdf", "filename": "f-good-3", "language": "eng"}]
+            },
+        }
+    )
+    seg_repo = _InMemorySegmentationRepository(
+        {
+            "f-good-1": {"paragraphs": [{"text": "readable one"}]},
+            "f-good-2": {"paragraphs": [{"text": "readable two"}]},
+            "f-good-3": {"paragraphs": [{"text": "readable three"}]},
+        }
+    )
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["T"],
+        scope_filter="two usable entities",
+        selector_code=("result = ['good-1', 'bad', 'good-2', 'good-3']\nresult_limit = 2\n"),
+        language="en",
+        sources=["main_pdf"],
+    )
+
+    ids = asyncio.run(
+        resolve_task_scope(
+            api,
+            config,
+            entity_repository=raw_repo,
+            segmentation_repository=seg_repo,
+        )
+    )
+
+    assert ids == ["good-1", "good-2"]
+
+
+def test_filter_without_result_limit_keeps_every_eligible_entity() -> None:
+    api = InMemoryEntityApi([_entity("a"), _entity("b"), _entity("c")])
+    config = TaskScopeConfig(
+        mode="filter",
+        template_names=["T"],
+        scope_filter="all matches",
+        selector_code="result = ['a', 'b', 'c']\n",
+        language="en",
+    )
+
+    assert asyncio.run(resolve_task_scope(api, config)) == ["a", "b", "c"]
+
+
 def test_template_names_are_canonicalized_case_insensitively() -> None:
     assert canonicalize_template_names(
         ["Document", " document ", "OTHER", "Other"],

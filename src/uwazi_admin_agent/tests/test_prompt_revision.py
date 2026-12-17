@@ -219,6 +219,22 @@ def test_script_rejection_request_asks_for_a_rewrite_not_a_typo_patch() -> None:
     assert PREVIOUS_SCRIPT_HEADING in request
 
 
+def test_script_rejection_request_explains_batched_llm_map() -> None:
+    rejection = (
+        "ScriptRejected: `llm_complete` is not allowed because it issues ONE serial request per call. "
+        "Use `llm_map(instruction, items)` instead."
+    )
+    request = script_rejection_request(
+        "Classify the documents.",
+        "reply = llm_complete('Label', text)\n",
+        rejection,
+        plan_kind="changes",
+    )
+    assert "llm_map(instruction, items)" in request
+    assert "at least 2 entity texts" in request
+    assert "never call the LLM once per entity" in request
+
+
 def test_repair_request_dispatches_by_failure_kind() -> None:
     rejected = repair_request("Do the thing.", "x = 1\n", REJECTION, "changes")
     crashed = repair_request("Do the thing.", "x = 1\n", "NameError: y", "changes")

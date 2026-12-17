@@ -20,7 +20,12 @@ from uwazi_admin_agent.domain.llm_budget import (
 )
 from uwazi_admin_agent.domain.suggestion import SuggestionStatus
 from uwazi_admin_agent.domain.suggestion_scoring import records_to_suggestions
-from uwazi_admin_agent.ports.llm_runtime_port import LlmBatchResult, LlmCallResult, LlmRuntimePort
+from uwazi_admin_agent.ports.llm_runtime_port import (
+    LlmBatchFormatError,
+    LlmBatchResult,
+    LlmCallResult,
+    LlmRuntimePort,
+)
 from uwazi_admin_agent.use_cases.llm_script_helpers import build_llm_script_helpers
 from uwazi_admin_agent.use_cases.script_exec_namespace import (
     build_dry_run_namespace,
@@ -141,9 +146,61 @@ def _budget(requests: int = 100, cost: float = 10_000.0) -> LlmBudget:
     return LlmBudget(max_cost=cost, max_requests=requests, price=PRICE)
 
 
-def _helpers(runtime: LlmRuntimePort, ledger: LlmLedger, progress=None, batch_size: int = 10) -> dict:
+def _helpers(
+    runtime: LlmRuntimePort,
+    ledger: LlmLedger,
+    progress=None,
+    batch_size: int = 10,
+    concurrency: int = 3,
+) -> dict:
     loop = asyncio.new_event_loop()
-    return build_llm_script_helpers(runtime, ledger, loop, progress=progress, batch_size=batch_size)
+    return build_llm_script_helpers(
+        runtime,
+        ledger,
+        loop,
+        progress=progress,
+        batch_size=batch_size,
+        concurrency=concurrency,
+    )
+
+
+class YieldingRuntime(LlmRuntimePort):
+    """A real async runtime that yields, so in-flight batch overlap is observable."""
+
+    def __init__(self, yields: int = 3, bad_token: str | None = None) -> None:
+        self.calls = 0
+        self.items_seen = 0
+        self.active = 0
+        self.max_active = 0
+        self._yields = yields
+        self._bad_token = bad_token
+
+    async def complete(self, instruction: str, text: str) -> LlmCallResult:
+        return LlmCallResult(
+            output=f"{instruction}|{text}",
+            usage=LlmUsage(requests=1, input_tokens=5, output_tokens=10),
+        )
+
+    async def map_batch(self, instruction: str, items: list[str]) -> LlmBatchResult:
+        self.calls += 1
+        self.items_seen += len(items)
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            for _ in range(self._yields):
+                await asyncio.sleep(0)
+            if self._bad_token is not None and any(self._bad_token in item for item in items):
+                raise LlmBatchFormatError("malformed batch reply")
+            return LlmBatchResult(
+                outputs=[f"{instruction}#{item}" for item in items],
+                usage=LlmUsage(
+                    requests=1,
+                    input_tokens=len(items) * 5,
+                    output_tokens=len(items) * 10,
+                ),
+            )
+        finally:
+            self.active -= 1
 
 
 # --- unwired helpers fail loudly ---------------------------------------------
@@ -238,6 +295,46 @@ def test_llm_map_aborts_mid_pass_at_the_ceiling() -> None:
     assert ledger.snapshot().requests == 2
 
 
+def test_llm_map_runs_batches_concurrently_and_preserves_input_order() -> None:
+    runtime = YieldingRuntime(yields=3)
+    ledger = LlmLedger(_budget(requests=100))
+    seen: list[int] = []
+    helpers = _helpers(runtime, ledger, progress=seen.append, batch_size=2, concurrency=3)
+    items = [f"i{n}" for n in range(12)]
+    outputs = helpers["llm_map"]("Extract", items)
+    assert runtime.max_active == 3
+    assert runtime.calls == 6
+    assert outputs == [f"Extract#{item}" for item in items]
+    assert len(seen) == 6
+    assert sum(seen) == 12
+    assert ledger.snapshot().requests == 6
+
+
+def test_llm_map_stops_dispatching_new_batches_when_the_budget_is_reached() -> None:
+    runtime = YieldingRuntime(yields=2)
+    ledger = LlmLedger(_budget(requests=2))
+    seen: list[int] = []
+    helpers = _helpers(runtime, ledger, progress=seen.append, batch_size=2, concurrency=3)
+    with pytest.raises(LlmBudgetExceededError):
+        helpers["llm_map"]("Extract", [f"i{n}" for n in range(10)])
+    # Two batches were already in flight and settled; no third reached the model.
+    assert runtime.calls == 2
+    assert ledger.exceeded is True
+    assert ledger.snapshot().requests == 2
+    assert sum(seen) == 4
+
+
+def test_llm_map_isolates_a_format_failed_batch_under_concurrency() -> None:
+    runtime = YieldingRuntime(yields=1, bad_token="bad")
+    ledger = LlmLedger(_budget(requests=100))
+    helpers = _helpers(runtime, ledger, batch_size=2, concurrency=2)
+    items = ["ok0", "ok1", "bad0", "ok3", "ok4", "ok5"]
+    outputs = helpers["llm_map"]("Label", items)
+    assert outputs == ["Label#ok0", "Label#ok1", "", "", "Label#ok4", "Label#ok5"]
+    assert runtime.calls == 3
+    assert ledger.snapshot().requests == 3
+
+
 # --- budget enforcement end-to-end through a real script ---------------------
 
 
@@ -291,15 +388,15 @@ def test_real_script_aborts_at_the_request_ceiling_with_llm_batch_size_one() -> 
     # records prove how far the pass got before the budget stopped it.
     script = """
 for i in range(6):
-    out = llm_complete("Extract", f"doc{i}")
-    update_entities([{"shared_id": f"s{i}", "metadata": {"v": out}}])
+    out = llm_map("Extract", [f"doc{i}", "pad"])
+    update_entities([{"shared_id": f"s{i}", "metadata": {"v": out[0]}}])
 result = "done"
 """
     result, error = run_script_sync(script, namespace)
     assert result is None
     assert error is not None and "LlmBudgetExceededError" in error
     assert runtime.calls == 3
-    # Four writes were recorded before the failing call (the 4th llm_complete).
+    # Three writes were recorded before the failing call (the 4th llm_map).
     assert [r["shared_id"] for r in records] == ["s0", "s1", "s2"]
 
 
@@ -320,8 +417,8 @@ def test_records_before_abort_convert_to_suggestions() -> None:
     )
     script = """
 for i in range(5):
-    out = llm_complete("Extract", f"doc{i}")
-    update_entities([{"shared_id": f"s{i}", "metadata": {"v": out}}])
+    out = llm_map("Extract", [f"doc{i}", "pad"])
+    update_entities([{"shared_id": f"s{i}", "metadata": {"v": out[0]}}])
 """
     _result, error = run_script_sync(script, namespace)
     assert error is not None and "LlmBudgetExceededError" in error

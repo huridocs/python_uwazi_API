@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 import threading
+from dataclasses import dataclass
 from typing import Iterable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -244,28 +245,40 @@ def with_default_backstops(
     return max_cost, max_requests
 
 
+@dataclass(eq=False)
+class LlmReservation:
+    """Handle for one in-flight reservation (identity-compared, not by value)."""
+
+    usage: LlmUsage
+
+
 class LlmLedger:
     """The single mutable piece of the budget machinery: a running account.
 
     The contract is two-phase so a runaway pass is stopped BEFORE the call that
     would breach the budget:
 
-    1. :meth:`reserve` checks the budget against the current usage PLUS an
-       estimated size for the call about to be made. It raises
+    1. :meth:`reserve` checks the budget against the current usage, every
+       other in-flight reservation, and an estimated size for the call about
+       to be made. It raises
        :class:`LlmBudgetExceededError` when that projection breaches the cap, so
-       no call is issued past the ceiling.
-    2. :meth:`record` folds the call's REAL usage in afterwards, which catches an
-       underestimate (a pre-check can only be as good as its estimate).
+       no new call is issued past the ceiling.
+    2. :meth:`record` settles the reservation and folds the call's REAL usage in
+       afterwards, which catches an underestimate (a pre-check can only be as
+       good as its estimate). :meth:`release` drops a reservation whose call was
+       never issued.
 
-    Only one worker thread drives a script's helpers at a time (the sandbox
-    closures run on the script's thread), so a plain method pair is sufficient;
-    the lock exists anyway because a progress reader may poll
-    :meth:`snapshot` from the UI thread.
+    Concurrent ``llm_map`` batches run as asyncio tasks on the script's own
+    thread; the lock and pending list also keep a progress reader polling
+    :meth:`snapshot` from another thread safe. Calls already in flight when the
+    ceiling trips may overshoot by up to the configured concurrency; their
+    spend is real and recorded truthfully.
     """
 
     def __init__(self, budget: LlmBudget) -> None:
         self._budget: LlmBudget = budget
         self._usage: LlmUsage = LlmUsage()
+        self._pending: list[LlmReservation] = []
         self._lock = threading.Lock()
         self._exceeded: bool = False
 
@@ -288,30 +301,60 @@ class LlmLedger:
         with self._lock:
             return self._usage
 
-    def reserve(self, est_in_tokens: int = 0, est_out_tokens: int = 0, requests: int = 1) -> None:
+    def _pending_usage_locked(self) -> LlmUsage:
+        """Sum of estimates for calls currently in flight (caller holds the lock)."""
+        total = LlmUsage()
+        for reservation in self._pending:
+            total = total.add(reservation.usage)
+        return total
+
+    def _settle_locked(self, reservation: LlmReservation | None) -> None:
+        """Remove ``reservation`` from pending; no reservation settles the oldest.
+
+        Caller holds the lock. Legacy sequential callers pass no reservation to
+        :meth:`record`; passing the handle returned by :meth:`reserve` is
+        required when several calls can be in flight at once.
+        """
+        if reservation is None:
+            if self._pending:
+                self._pending.pop(0)
+            return
+        for index, pending in enumerate(self._pending):
+            if pending is reservation:
+                del self._pending[index]
+                return
+        raise ValueError("LLM reservation is unknown or already settled")
+
+    def reserve(self, est_in_tokens: int = 0, est_out_tokens: int = 0, requests: int = 1) -> LlmReservation:
         """Pre-check the budget for a call about to be made; raise when it would breach.
 
-        The projection is the current usage plus the call's estimated size, so a
-        pass stops ONE CALL BEFORE exceeding the ceiling rather than after.
+        The projection is the current usage plus every other in-flight
+        reservation plus this call's estimated size, so no NEW call is issued
+        past the ceiling. Returns the reservation handle to pass to
+        :meth:`record` (or :meth:`release` if the call is never issued).
         """
+        estimate = LlmUsage(requests=requests, input_tokens=est_in_tokens, output_tokens=est_out_tokens)
+        reservation = LlmReservation(usage=estimate)
         with self._lock:
-            projected = self._usage.add(
-                LlmUsage(requests=requests, input_tokens=est_in_tokens, output_tokens=est_out_tokens)
-            )
-        try:
-            ensure_within_budget(self._budget, projected)
-        except LlmBudgetExceededError:
-            self._exceeded = True
-            raise
+            projected = self._usage.add(self._pending_usage_locked()).add(estimate)
+            try:
+                ensure_within_budget(self._budget, projected)
+            except LlmBudgetExceededError:
+                self._exceeded = True
+                raise
+            self._pending.append(reservation)
+        return reservation
 
-    def record(self, usage: LlmUsage) -> LlmUsage:
-        """Fold a call's real usage into the ledger; return the new snapshot.
+    def record(self, usage: LlmUsage, reservation: LlmReservation | None = None) -> LlmUsage:
+        """Settle a reservation and fold a call's real usage in; return the new snapshot.
 
         The post-check is what catches an under-estimate: if the real usage
         pushes past a cap the pass aborts here, after the call but before the
-        next one.
+        next one. When ``reservation`` is omitted the oldest pending reservation
+        is settled (the single-call-at-a-time contract).
         """
         with self._lock:
+            self._settle_locked(reservation)
             self._usage = self._usage.add(usage)
             current = self._usage
         try:
@@ -320,6 +363,11 @@ class LlmLedger:
             self._exceeded = True
             raise
         return current
+
+    def release(self, reservation: LlmReservation) -> None:
+        """Drop an unissued reservation (the call failed before reaching the model)."""
+        with self._lock:
+            self._settle_locked(reservation)
 
 
 def sum_usage(items: Iterable[LlmUsage]) -> LlmUsage:
@@ -336,6 +384,7 @@ __all__ = [
     "LlmBudgetExceededError",
     "LlmLedger",
     "LlmPrice",
+    "LlmReservation",
     "LlmUsage",
     "ensure_within_budget",
     "estimate_call_cost",

@@ -36,17 +36,38 @@ from uwazi_admin_agent.ports.llm_runtime_port import (
 from uwazi_admin_agent.use_cases.llm_call_retry import run_with_transient_retries
 from uwazi_agent.ports.llm_port import LlmPort
 
-# The batched-call instruction template: numbered items in, one JSON array out.
-_BATCH_PROMPT = """\
-{instruction}
-
-You are given {count} item(s) below, each introduced by its index in the form
-"### ITEM <index>". Process every item independently and reply with ONLY a JSON
-array of {count} strings, in index order — element i is the result for ITEM i.
-No prose, no markdown fence, no explanation: just the JSON array.
-
-{items}
+# Static prefix sent as the agent instructions on EVERY runtime call. It is
+# byte-identical across calls and agents so the provider can reuse its cached
+# prompt prefix (KV cache); never interpolate per-call values into it.
+_RUNTIME_SYSTEM_PROMPT = """\
+You are a precise text-processing assistant invoked by an automated Uwazi
+script. Follow the caller's instruction exactly. Reply only with the requested
+output — no commentary, preamble, or markdown fence unless explicitly asked.
 """
+
+# Static formatting contract placed BEFORE the per-called instruction, so all
+# batched calls share the longest possible unchanged prompt prefix.
+_BATCH_FORMAT_RULES = """\
+Process every item independently and reply with ONLY a JSON array of strings —
+one string per item, in item index order. No prose, no markdown fence, no
+explanation: just the JSON array.
+"""
+
+
+def _complete_prompt(instruction: str, text: str) -> str:
+    """Build a single-call prompt: stable instruction prefix, variable text last."""
+    return f"### INSTRUCTION\n{instruction}\n\n### TEXT\n{text}"
+
+
+def _batch_prompt(instruction: str, items: list[str]) -> str:
+    """Build a batched prompt with every variable byte after the shared prefix."""
+    rendered = "\n".join(f"### ITEM {index}\n{item}" for index, item in enumerate(items))
+    return (
+        f"{_BATCH_FORMAT_RULES}\n"
+        f"### INSTRUCTION\n{instruction}\n\n"
+        f'You are given {len(items)} item(s) below, each introduced by its index in the form "### ITEM <index>".\n\n'
+        f"{rendered}"
+    )
 
 
 def parse_batch_reply(reply: str, expected: int) -> list[str]:
@@ -111,6 +132,7 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
         """A minimal tool-free agent: one prompt in, one string out."""
         return Agent(
             self._model,
+            system_prompt=_RUNTIME_SYSTEM_PROMPT,
             output_type=str,
             model_settings={"max_tokens": LLM_MAX_OUTPUT_TOKENS},
         )
@@ -122,7 +144,7 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
         HTTP retry) is retried under the shared policy: one slow request during
         a long extraction pass must not turn into a failed entity row.
         """
-        prompt = f"{instruction}\n\n### TEXT\n{text}"
+        prompt = _complete_prompt(instruction, text)
         run = await run_with_transient_retries(
             lambda: self._agent().run(prompt, usage_limits=UsageLimits(request_limit=self._max_requests)),
             attempts=TRANSIENT_RETRY_ATTEMPTS,
@@ -142,8 +164,7 @@ class PydanticAiLlmRuntime(LlmRuntimePort):
         """
         if not items:
             return LlmBatchResult(outputs=[], usage=LlmUsage())
-        rendered = "\n".join(f"### ITEM {i}\n{item}" for i, item in enumerate(items))
-        prompt = _BATCH_PROMPT.format(instruction=instruction, count=len(items), items=rendered)
+        prompt = _batch_prompt(instruction, items)
         agent = self._agent()
         run = await run_with_transient_retries(
             lambda: agent.run(prompt, usage_limits=UsageLimits(request_limit=self._max_requests)),

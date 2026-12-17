@@ -577,8 +577,8 @@ def test_a_selection_script_calling_the_llm_fails_loudly(store: SqliteSuggestion
     from uwazi_admin_agent.use_cases.generate_predictions_use_case import PredictionPassError
 
     script = """
-out = llm_complete("Extract", "doc0")
-update_entities([{"shared_id": "s1", "metadata": {"v": out}}])
+out = llm_map("Extract", ["doc0", "doc1"])
+update_entities([{"shared_id": "s1", "metadata": {"v": out[0]}}])
 result = "ok"
 """
     with pytest.raises(PredictionPassError, match="NOT available in a SELECTION script"):
@@ -611,7 +611,7 @@ def test_unwired_llm_helpers_fail_the_pass_loudly(store: SqliteSuggestionStore) 
     from uwazi_admin_agent.use_cases.generate_predictions_use_case import PredictionPassError
 
     script = """
-out = llm_complete("x", "y")
+out = llm_map("x", ["y", "z"])
 result = out
 """
     with pytest.raises(PredictionPassError, match="NOT available in a SELECTION script"):

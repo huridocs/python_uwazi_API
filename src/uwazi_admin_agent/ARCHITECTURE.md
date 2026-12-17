@@ -272,6 +272,9 @@ embedded. Corrupt optional artifacts are reported under `artifact_errors`
 instead of hiding the rest.
 
 - `domain/run_debug_bundle.py` — pure payload builder and pretty-JSON renderer.
+  Large repeating sections (suggestions, audit rows, drift baseline, worker
+  log) collapse above fixed row/line thresholds into per-signature counts plus
+  a few samples, so an 80k-row run remains readable for an operator or an AI.
 - `drivers/web/run_service/debug_bundle.py` — local collector, exposed as
   `get_run_debug_bundle(url, run_id)`; no Uwazi request and no LLM call.
 - `drivers/step_debug_bundle.py` + `uwazi-admin-agent debug-bundle --run <id>` —

@@ -43,6 +43,7 @@ from uwazi_admin_agent.domain.task_scope import (
 )
 from uwazi_admin_agent.domain.validation_selector import (
     selector_entity_dicts,
+    selector_result_limit,
     selector_shared_ids,
 )
 from uwazi_admin_agent.ports.entity_repository_port import EntityRepositoryPort
@@ -117,12 +118,17 @@ def _is_blank(value: Any) -> bool:
     return False
 
 
-def _run_selector(entity_api: EntityApiPort, code: str) -> tuple[Any, dict[str, tuple[str, Any]]]:
+def _run_selector(
+    entity_api: EntityApiPort,
+    code: str,
+) -> tuple[Any, dict[str, tuple[str, Any]], int | None]:
     """Execute a task-scope selector on its own event loop (worker thread).
 
-    Returns the selector's ``result`` plus the compact ``(template_name,
-    creation_date)`` identities of every entity its read helpers observed, so
-    the caller can filter without re-fetching each id one-by-one.
+    Returns the selector's ``result``, the compact ``(template_name,
+    creation_date)`` identities of every entity its read helpers observed, and
+    the optional ``result_limit`` it declared. The caller filters the selected
+    ids first and only then applies the limit, so an over-selected buffer can
+    fill the quota after ineligible entities are dropped.
     """
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -134,7 +140,7 @@ def _run_selector(entity_api: EntityApiPort, code: str) -> tuple[Any, dict[str, 
         loop.close()
     if error is not None:
         raise ValueError(f"the task scope selector failed: {error.strip().splitlines()[0]}")
-    return namespace.get("result"), observed
+    return namespace.get("result"), observed, selector_result_limit(namespace.get("result_limit"))
 
 
 def _full_template_entities(entity_api: EntityApiPort, template_name: str, language: str) -> list[dict[str, Any]]:
@@ -300,7 +306,7 @@ async def resolve_task_scope(
         code = config.selector_code.strip()
         if not code:
             raise ValueError("filter task scope has no selector code")
-        raw, observed = await asyncio.to_thread(_run_selector, entity_api, code)
+        raw, observed, result_limit = await asyncio.to_thread(_run_selector, entity_api, code)
         selected = selector_shared_ids(raw)
         if diagnostics is not None:
             diagnostics.raw_selected = len(selected)
@@ -340,6 +346,8 @@ async def resolve_task_scope(
                     diagnostics.source_reasons[reason] += 1
                 continue
             ids.append(shared_id)
+            if result_limit is not None and len(ids) >= result_limit:
+                break
         return ids
 
     raise ValueError(f"unknown task scope mode: {config.mode!r}")

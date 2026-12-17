@@ -38,6 +38,7 @@ from loguru import logger
 from uwazi_admin_agent.configuration import (
     LLM_PRICE_INPUT_PER_MTOK,
     LLM_PRICE_OUTPUT_PER_MTOK,
+    VALIDATION_CONCURRENCY,
 )
 from uwazi_admin_agent.domain.extraction_eval import is_blank
 from uwazi_admin_agent.domain.llm_budget import LlmBudget, LlmLedger, LlmPrice
@@ -71,6 +72,24 @@ from uwazi_admin_agent.use_cases.throttle_controller import ThrottleController
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 
 
+class _SharedLoop:
+    """A thread-safe front for the evaluation's ONE event loop.
+
+    The script passes run on worker threads, but the LLM runtime (and its HTTP
+    client) belongs to the caller's event loop. Letting every worker create its
+    own loop and drive that one client from it is what breaks under concurrency;
+    this proxy submits each coroutine to the caller's loop instead, so a batch
+    of isolated passes overlaps while the runtime stays single-loop.
+    """
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def run_until_complete(self, coro: Any) -> Any:
+        """Run ``coro`` on the shared loop and return its result to this thread."""
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+
+
 class ValidationEvaluationUseCase:
     """Run the frozen script over the holdout entities and score the result."""
 
@@ -88,6 +107,7 @@ class ValidationEvaluationUseCase:
         llm_budget: LlmBudget | None = None,
         template_labels: TemplateLabelPort | None = None,
         max_read_entities: int | None = None,
+        max_parallel: int = VALIDATION_CONCURRENCY,
     ) -> None:
         self._entity_api = entity_api
         self._entity_repository = entity_repository
@@ -114,6 +134,10 @@ class ValidationEvaluationUseCase:
         # Optional read-budget override for callers that need a tighter ceiling
         # than the production pass default (tests, or a constrained instance).
         self._max_read_entities = max_read_entities
+        # Held-out passes in flight at once. Each pass is isolated from its
+        # peers and reports into the shared ledger, so this is a latency bound,
+        # not a second source of truth for the score.
+        self._max_parallel = max(1, int(max_parallel))
         #: The reviewable rows the last evaluation produced (None until one runs).
         self.last_rows: list[Suggestion] | None = None
 
@@ -128,53 +152,14 @@ class ValidationEvaluationUseCase:
             raise RuntimeError("validation evaluation needs the entity API to run the script")
         started = time.monotonic()
         ledger = LlmLedger(self._llm_budget or _deny_all_budget())
-        all_records: list[dict[str, Any]] = []
-        rows: list[Suggestion] = []
-        evidence: dict[str, str] = {}
-        fallback_by_entity: dict[str, str] = {}
         held_ids = list(validation.shared_ids)
-        for index, current_id in enumerate(held_ids):
-            pass_records, note = await asyncio.to_thread(self._run_script, script, validation, current_id, ledger)
-            current_records = records_in_scope(pass_records, {current_id})
-            if not ledger.exceeded and _retry_with_harness_discovery(current_records):
-                # A generated script may still carry its own population gate
-                # (newest-per-layout / quota / iteration cap). In production
-                # the harness narrows target-template discovery to the
-                # processing scope, so such a gate sees only its scoped
-                # entities; keep the validation pass consistent by retrying
-                # with the same harness-owned discovery scope. Only adopt the
-                # retry when it actually produced a proposal.
-                retry_records, retry_note = await asyncio.to_thread(
-                    self._run_script, script, validation, current_id, ledger, True
-                )
-                retry_current = records_in_scope(retry_records, {current_id})
-                if _has_measured_record(retry_current):
-                    pass_records, current_records, note = retry_records, retry_current, retry_note
-            all_records.extend(current_records)
-            evidence.update(_skip_evidence(current_records))
-            # A `skipped` record IS the script failing to propose a value for a
-            # held-out entity, i.e. a missing prediction. It is not a review-table
-            # "excluded" outcome here: the row must read as the MEASURED property
-            # with the frozen label beside an empty suggestion, and the skip reason
-            # becomes the row's evidence text. So the record is not rendered as a
-            # row; its detail feeds the placeholder emitted below.
-            measured = [record for record in current_records if str(record.get("op") or "") != SKIPPED_OP]
-            rows.extend(
-                row
-                for row in records_to_suggestions(
-                    validation.run_id,
-                    measured,
-                    property_types={validation.property_name: validation.property_type},
-                )
-                # The set scores ONE property: a held-out entity's other writes are
-                # not evidence for it, and showing them under "validate" would
-                # suggest the score judged them.
-                if row.property_name == validation.property_name
-            )
-            if note is not None:
-                for shared_id in held_ids[index:]:
-                    fallback_by_entity[shared_id] = note
-                break
+        all_records, rows, evidence, fallback_by_entity = await self._evaluate_entities(
+            script,
+            validation,
+            held_ids,
+            ledger,
+            _SharedLoop(asyncio.get_running_loop()),
+        )
         rows.extend(_missing_rows(rows, validation, evidence, fallback_by_entity))
         # Hydration fills the display identity (title, template) from Uwazi, the
         # same way the planning pass does — without it a validation row reads as
@@ -209,6 +194,135 @@ class ValidationEvaluationUseCase:
         )
         return score
 
+    async def _evaluate_entities(
+        self,
+        script: str,
+        validation: ValidationSet,
+        held_ids: list[str],
+        ledger: LlmLedger,
+        shared_loop: _SharedLoop,
+    ) -> tuple[list[dict[str, Any]], list[Suggestion], dict[str, str], dict[str, str]]:
+        """Run the held-out passes (at most ``max_parallel`` at once) in order.
+
+        The score is a function of the records in frozen-sample order, so the
+        results are always ASSEMBLED by index: completion order never reorders
+        rows. A pass that halts (script error or budget) stops new dispatches;
+        passes already in flight are allowed to settle (their spend is real),
+        but their results are discarded after the first halted index, exactly
+        as the sequential loop would never have reached them.
+        """
+        total = len(held_ids)
+        results: list[tuple[list[dict[str, Any]], str | None] | None] = [None] * total
+        errors: list[BaseException | None] = [None] * total
+        if total == 0:
+            return [], [], {}, {}
+        # One pass keeps the old per-thread loop path; a shared loop only
+        # matters once several passes can be in flight.
+        pass_loop: _SharedLoop | None = shared_loop if self._max_parallel > 1 else None
+        if self._max_parallel == 1:
+            for index, current_id in enumerate(held_ids):
+                result = await self._evaluate_one(script, validation, current_id, ledger, pass_loop)
+                results[index] = result
+                if result[1] is not None:
+                    break
+        else:
+            next_index = 0
+            stop = asyncio.Event()
+
+            async def run_one(index: int) -> None:
+                try:
+                    result = await self._evaluate_one(script, validation, held_ids[index], ledger, pass_loop)
+                    results[index] = result
+                    if result[1] is not None:
+                        stop.set()
+                except BaseException as exc:  # noqa: BLE001 - re-raised in index order below
+                    errors[index] = exc
+                    stop.set()
+
+            async def worker() -> None:
+                nonlocal next_index
+                while not stop.is_set() and next_index < total:
+                    index = next_index
+                    next_index += 1
+                    await run_one(index)
+
+            await asyncio.gather(*(worker() for _ in range(min(self._max_parallel, total))))
+
+        for index, error in enumerate(errors):
+            if error is not None:
+                raise error
+
+        # Assemble in frozen order, stopping after the first halted pass.
+        first_halt = next(
+            (index for index, result in enumerate(results) if result is not None and result[1] is not None),
+            None,
+        )
+        limit = total if first_halt is None else first_halt + 1
+        all_records: list[dict[str, Any]] = []
+        rows: list[Suggestion] = []
+        evidence: dict[str, str] = {}
+        fallback_by_entity: dict[str, str] = {}
+        for index in range(limit):
+            outcome = results[index]
+            if outcome is None:
+                continue
+            current_records, note = outcome
+            all_records.extend(current_records)
+            evidence.update(_skip_evidence(current_records))
+            # A `skipped` record IS the script failing to propose a value for a
+            # held-out entity, i.e. a missing prediction. It is not a review-table
+            # "excluded" outcome here: the row must read as the MEASURED property
+            # with the frozen label beside an empty suggestion, and the skip reason
+            # becomes the row's evidence text. So the record is not rendered as a
+            # row; its detail feeds the placeholder emitted below.
+            measured = [record for record in current_records if str(record.get("op") or "") != SKIPPED_OP]
+            rows.extend(
+                row
+                for row in records_to_suggestions(
+                    validation.run_id,
+                    measured,
+                    property_types={validation.property_name: validation.property_type},
+                )
+                # The set scores ONE property: a held-out entity's other writes are
+                # not evidence for it, and showing them under "validate" would
+                # suggest the score judged them.
+                if row.property_name == validation.property_name
+            )
+            if note is not None:
+                for shared_id in held_ids[index:]:
+                    fallback_by_entity[shared_id] = note
+                break
+        return all_records, rows, evidence, fallback_by_entity
+
+    async def _evaluate_one(
+        self,
+        script: str,
+        validation: ValidationSet,
+        current_id: str,
+        ledger: LlmLedger,
+        shared_loop: _SharedLoop | None,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One held-out entity, including the harness-scoped retry."""
+        pass_records, note = await asyncio.to_thread(
+            self._run_script, script, validation, current_id, ledger, False, shared_loop
+        )
+        current_records = records_in_scope(pass_records, {current_id})
+        if not ledger.exceeded and _retry_with_harness_discovery(current_records):
+            # A generated script may still carry its own population gate
+            # (newest-per-layout / quota / iteration cap). In production
+            # the harness narrows target-template discovery to the
+            # processing scope, so such a gate sees only its scoped
+            # entities; keep the validation pass consistent by retrying
+            # with the same harness-owned discovery scope. Only adopt the
+            # retry when it actually produced a proposal.
+            retry_records, retry_note = await asyncio.to_thread(
+                self._run_script, script, validation, current_id, ledger, True, shared_loop
+            )
+            retry_current = records_in_scope(retry_records, {current_id})
+            if _has_measured_record(retry_current):
+                pass_records, current_records, note = retry_records, retry_current, retry_note
+        return current_records, note
+
     def _run_script(
         self,
         script: str,
@@ -216,6 +330,7 @@ class ValidationEvaluationUseCase:
         current_id: str,
         ledger: LlmLedger,
         scope_discovery: bool = False,
+        shared_loop: _SharedLoop | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Execute the script for ONE held-out entity, isolated from its peers.
 
@@ -241,8 +356,13 @@ class ValidationEvaluationUseCase:
         target-template discovery is narrowed to ``current_id`` exactly as the
         production planning pass narrows it to the harness processing scope.
         """
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        owned_loop: asyncio.AbstractEventLoop | None = None
+        if shared_loop is None:
+            owned_loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(owned_loop)
+            loop: Any = owned_loop
+        else:
+            loop = shared_loop
         records: list[dict[str, Any]] = []
         try:
             namespace = build_dry_run_namespace(
@@ -272,7 +392,8 @@ class ValidationEvaluationUseCase:
             )
             _result, error = run_script_sync(script, namespace)
         finally:
-            loop.close()
+            if owned_loop is not None:
+                owned_loop.close()
         if error is not None:
             logger.warning("validation pass script error for {}: {}", current_id, error)
             note = f"The validation pass stopped with an error: {error}"

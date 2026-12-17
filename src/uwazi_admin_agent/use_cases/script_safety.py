@@ -158,4 +158,73 @@ def materialisation_problem(code: str) -> str | None:
     return None
 
 
-__all__ = ["materialisation_problem", "validate_script_source"]
+# --- the LLM concurrency gate -------------------------------------------------
+#
+# The generated script's LLM calls must run through the batched helper: llm_map
+# splits its input into LLM_MAP_BATCH_SIZE chunks and runs up to
+# LLM_CONCURRENCY batches at once. ``llm_complete`` is one serial request per
+# call, so a per-entity loop over it leaves the provider idle between calls and
+# burns the approved budget on round-trips. This gate rejects that shape (and a
+# one-item literal llm_map, which has no batch to overlap) BEFORE exec, with a
+# message that tells the author exactly how to switch to a batched llm_map.
+
+_LLM_SERIAL_CALL = "llm_complete"
+_LLM_BATCH_CALL = "llm_map"
+
+_LLM_BATCH_RULE = (
+    "Use `llm_map(instruction, items)` instead: collect a batch of entity texts into `items` "
+    "(at least two; ideally enough to fill the batch), call `llm_map` ONCE for that batch, "
+    "then pair `outs[i]` with `items[i]`. `llm_map` splits `items` into LLM_MAP_BATCH_SIZE "
+    "chunks and runs up to LLM_CONCURRENCY (3) batches concurrently. Do NOT use "
+    "`llm_complete`, do NOT loop one item at a time, and do NOT call `llm_map` once per entity "
+    "with a one-item list."
+)
+
+
+def _llm_batch_literal_size(call: ast.Call) -> int | None:
+    """Literal length of an ``llm_map`` item list, or None when not a literal."""
+    items: ast.expr | None = call.args[1] if len(call.args) >= 2 else None
+    if items is None:
+        for keyword in call.keywords:
+            if keyword.arg == "items":
+                items = keyword.value
+                break
+    if isinstance(items, (ast.List, ast.Tuple)):
+        return len(items.elts)
+    return None
+
+
+def llm_batching_problem(code: str) -> str | None:
+    """Reject serial LLM calls; require batched ``llm_map`` calls.
+
+    Returns ``None`` when the source is acceptable (no LLM work, or batched
+    ``llm_map`` calls with a non-literal / multi-item batch), otherwise a
+    one-line ``ScriptRejected: ...`` message that names the forbidden shape and
+    explains how to rewrite it with ``llm_map``. Pure: ``ast`` only.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None  # the safety gate reports the parse error first
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == _LLM_SERIAL_CALL:
+            return (
+                f"ScriptRejected: `{_LLM_SERIAL_CALL}` is not allowed because it issues ONE serial "
+                f"request per call. {_LLM_BATCH_RULE}"
+            )
+        if isinstance(node, ast.Attribute) and node.attr == _LLM_SERIAL_CALL:
+            return (
+                f"ScriptRejected: `{_LLM_SERIAL_CALL}` is not allowed because it issues ONE serial "
+                f"request per call. {_LLM_BATCH_RULE}"
+            )
+        if isinstance(node, ast.Call) and _called_name(node) == _LLM_BATCH_CALL:
+            size = _llm_batch_literal_size(node)
+            if size is not None and size < 2:
+                return (
+                    f"ScriptRejected: `{_LLM_BATCH_CALL}` was called with a literal batch of "
+                    f"{size} item(s), so no batches can run concurrently. {_LLM_BATCH_RULE}"
+                )
+    return None
+
+
+__all__ = ["llm_batching_problem", "materialisation_problem", "validate_script_source"]

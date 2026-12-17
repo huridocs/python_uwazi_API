@@ -102,9 +102,13 @@ def _static_rejection(code: str) -> str | None:
     the same two gates, in the same order. Used to re-check a repaired script
     BEFORE spending a planning pass on it.
     """
-    from uwazi_admin_agent.use_cases.script_safety import materialisation_problem, validate_script_source
+    from uwazi_admin_agent.use_cases.script_safety import (
+        llm_batching_problem,
+        materialisation_problem,
+        validate_script_source,
+    )
 
-    return validate_script_source(code) or materialisation_problem(code)
+    return validate_script_source(code) or materialisation_problem(code) or llm_batching_problem(code)
 
 
 async def _repair_failed_plan(
@@ -122,8 +126,9 @@ async def _repair_failed_plan(
     CRASH (the model wrote a helper or attribute that does not exist) uses
     :func:`script_repair_request`; a safety-gate REJECTION uses
     :func:`script_rejection_request`, which says the offending shape must be
-    replaced (stream the scope with ``for_each_entity``, bound a reference
-    lookup) instead of patching a typo that does not exist.
+    replaced (stream the scope with ``for_each_entity``, batch LLM work with
+    ``llm_map``, bound a reference lookup) instead of patching a typo that does
+    not exist.
 
     Returns the corrected script, or ``None`` when the repair turn itself fails.
     A rejection is deterministic and checkable without running anything: a

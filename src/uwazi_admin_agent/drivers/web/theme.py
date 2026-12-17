@@ -181,6 +181,15 @@ body { overflow-x: hidden; }
 .uw-prepare-prompt .q-field__control-container,
 .uw-prepare-prompt .q-field__native { height: 100%; }
 .uw-prepare-prompt .q-field__native { resize: none; overflow-y: auto; }
+/* A read-only textarea that fills the rest of its flex column (e.g. the debug
+   bundle modal): stretch every Quasar field layer to the available height and
+   remove the drag handle so the box itself is the scroll area. */
+.uw-fill-textarea { flex: 1 1 auto; min-height: 0; }
+.uw-fill-textarea .q-field__inner,
+.uw-fill-textarea .q-field__control,
+.uw-fill-textarea .q-field__control-container,
+.uw-fill-textarea .q-field__native { height: 100%; }
+.uw-fill-textarea .q-field__native { resize: none; overflow-y: auto; }
 .q-field--error .q-field__control:before, .q-field--error .q-field__control:after {
   border-color: var(--uw-emphasis) !important;
 }

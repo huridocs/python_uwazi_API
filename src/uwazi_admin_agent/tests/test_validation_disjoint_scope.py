@@ -7,6 +7,7 @@ the real ``ValidationEvaluationUseCase``. No mocks, no network, no instance.
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import datetime, timezone
 
 from uwazi_admin_agent.domain.validation import VALIDATION_CUSTOM, ValidationSet, label_key
@@ -27,8 +28,12 @@ NOW = datetime(2026, 5, 1, 9, 0, tzinfo=timezone.utc)
 class InMemoryEntityApi(EntityApiPort):
     """A real (tiny) in-memory instance for scoring."""
 
-    def __init__(self, entities: list[AgentEntity]) -> None:
+    def __init__(self, entities: list[AgentEntity], by_ids_delay: float = 0.0) -> None:
         self._entities = list(entities)
+        self._by_ids_delay = by_ids_delay
+        self._by_ids_lock = threading.Lock()
+        self.active_by_ids = 0
+        self.max_active_by_ids = 0
 
     async def create_entities(self, entities: list[AgentEntityCreate], language: str) -> list[AgentEntityMutationResult]:
         return [AgentEntityMutationResult(success=True, shared_id=f"new-{index}") for index, _e in enumerate(entities)]
@@ -36,9 +41,18 @@ class InMemoryEntityApi(EntityApiPort):
     async def get_entities_by_shared_ids(
         self, shared_ids: list[str], language: str, limit: int = 10000
     ) -> list[AgentEntity]:
-        wanted = list(shared_ids)
-        by_id = {entity.shared_id: entity for entity in self._entities}
-        return [by_id[shared_id] for shared_id in wanted if shared_id in by_id][:limit]
+        with self._by_ids_lock:
+            self.active_by_ids += 1
+            self.max_active_by_ids = max(self.max_active_by_ids, self.active_by_ids)
+        try:
+            if self._by_ids_delay:
+                await asyncio.sleep(self._by_ids_delay)
+            wanted = list(shared_ids)
+            by_id = {entity.shared_id: entity for entity in self._entities}
+            return [by_id[shared_id] for shared_id in wanted if shared_id in by_id][:limit]
+        finally:
+            with self._by_ids_lock:
+                self.active_by_ids -= 1
 
     async def search_entities_by_text(
         self, search_term: str, template_name: str | None, language: str, limit: int
@@ -206,6 +220,30 @@ def test_a_script_with_its_own_newest_gate_still_scores_the_held_out_entity() ->
     assert [(row.shared_id, row.proposed_value) for row in use_case.last_rows] == [("B", ["proposed"])]
 
 
+def test_held_out_passes_overlap_and_rows_keep_the_frozen_order() -> None:
+    """Three isolated passes run at once; the score order stays the set order."""
+    api = InMemoryEntityApi([_entity("A"), _entity("B"), _entity("C")], by_ids_delay=0.05)
+    validation = _validation(["A", "B", "C"])
+    script = (
+        "def handler(entity, read):\n"
+        "    return {'metadata': {'states': [entity['shared_id']]}}\n"
+        "\n"
+        "for_each_entity(handler, template_name='T')\n"
+    )
+    use_case = ValidationEvaluationUseCase(
+        entity_api=api,
+        entity_repository=None,
+        file_repository=None,
+        max_parallel=3,
+    )
+
+    asyncio.run(use_case.evaluate(script, validation))
+
+    assert api.max_active_by_ids == 3
+    assert use_case.last_rows is not None
+    assert [row.shared_id for row in use_case.last_rows] == ["A", "B", "C"]
+
+
 def test_a_test_entity_outside_the_manifest_date_window_still_scores() -> None:
     """Validation evaluation has no task date-scope filter."""
     api = InMemoryEntityApi([_entity("B", created="2022-05-01")])
@@ -321,7 +359,7 @@ def test_budget_exhaustion_leaves_remaining_entities_with_the_stop_note() -> Non
         file_repository=None,
         llm_runtime=runtime,
     )
-    script = "out = llm_complete('do it', 'text')\nresult = out\n"
+    script = "out = llm_map('do it', ['text', 'text2'])\nresult = out\n"
 
     asyncio.run(use_case.evaluate(script, validation))
 

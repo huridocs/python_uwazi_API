@@ -169,17 +169,29 @@ read-only sandbox: it may only READ entities and must set the variable `result`.
     + _SELECTOR_CONTRACT
     + """
 TASK-POPULATION RULES
-  - Return EVERY matching entity, in discovery order: there is NO sample cap.
-    Do not stop early and do not slice the result.
-  - The operator's condition is the whole population rule; the engine keeps
-    every entity you return (it still drops ids that do not belong to the
-    target template(s)).
-  - ORDER: return entities in the instance's discovery order. Do not re-sort
-    unless the operator's condition asks for an order.
+  - The operator's condition is the whole population rule. Follow its ordering,
+    total count, per-category quotas and fallback rules exactly.
+  - The engine does NOT top up, trim, or re-rank a returned list to fit a count.
+    It only removes ids outside the target template(s) or date window and ids
+    that fail the declared source/language preconditions.
+  - If the condition specifies a final total or maximum ("N entities", "at most
+    N", "100 in total", etc.), set `result_limit = N` (a positive integer). You
+    MAY return an over-selected candidate buffer in the condition's priority
+    order (preferred candidates first, fallback candidates after); the engine
+    applies its template/date/source filters first, then keeps at most the first
+    N usable entities. If the condition has no total maximum, do NOT set
+    `result_limit` and return every matching entity.
+  - If the condition specifies per-category quotas, fallback fill or a ranking,
+    enforce them in the returned list order; `result_limit` only enforces the
+    final total after the engine's preconditions.
+  - ORDER: return entities in the instance's discovery order unless the
+    condition asks for a different order (for example, preferred categories
+    first and fallback categories later).
   - If the condition is only expressible in Python, fetch BROADLY, apply every
-    condition, and return ALL matches.
-  - The target property is NOT the selection criterion unless the operator's
-    condition names it; never filter by whether it already has a value.
+    condition, and return all matches (or the ordered candidate buffer above
+    when a total limit is specified).
+  - The target property is NOT the selection criterion unless the condition
+    names it; never filter by whether it already has a value.
 
 INSTANCE SCHEMA (the real templates, properties and languages — never invent):
 {instance_schema}
@@ -256,7 +268,15 @@ def build_task_scope_selector_request(
     lines.extend(
         [
             "",
-            "Return every matching entity in discovery order; the engine does not cap results.",
+            "Follow every total count, per-category quota, ordering and fallback rule",
+            "in the operator condition inside the selector itself.",
+            "The engine does NOT apply a sample cap and does NOT trim or top up the",
+            "result; it only removes ids outside the target templates/date window and",
+            "ids failing the declared source/language preconditions.",
+            "When the condition specifies a final total or maximum N, set",
+            "`result_limit = N`; you may return an ordered over-selected candidate",
+            "buffer (preferred candidates first, fallback candidates later), because the",
+            "engine keeps at most the first N eligible entities after its filters.",
             "Write the selector snippet and set `result`.",
         ]
     )
@@ -319,6 +339,29 @@ def selector_shared_ids(value: Any) -> list[str]:
     return ids
 
 
+def selector_result_limit(value: Any) -> int | None:
+    """Normalize an optional selector ``result_limit`` to a positive int (pure).
+
+    A task-scope selector may set ``result_limit`` when the operator condition
+    specifies a final total or maximum. The resolver applies it AFTER its
+    template/date/source filters, so a selector can return an ordered buffer and
+    still end up with at most the requested number of usable entities. Every
+    other value (``None``, booleans, non-positive numbers, non-numeric strings)
+    means "no limit" so a malformed optional annotation can neither fail nor
+    truncate the scope.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            parsed = int(text)
+            return parsed if parsed > 0 else None
+    return None
+
+
 def _strip_id(value: str) -> str:
     """One candidate shared id, trimmed (empty when blank) (pure)."""
     return value.strip()
@@ -357,5 +400,6 @@ __all__ = [
     "build_task_scope_selector_request",
     "selector_entity_dicts",
     "selector_shared_ids",
+    "selector_result_limit",
     "shared_ids_in_text",
 ]

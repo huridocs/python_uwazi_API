@@ -122,6 +122,7 @@ def script_rejection_request(prompt: str, script: str, rejection: str, plan_kind
     materialisation = any(
         marker in refused for marker in ("materiali", "query_entities", "discovers the entity set", "for_each_entity")
     )
+    llm_batching = "llm_complete" in refused or "llm_map" in refused
     if materialisation:
         guidance = (
             "This is not a typo: the gate enforces the script's memory contract. A script that "
@@ -136,6 +137,19 @@ def script_rejection_request(prompt: str, script: str, rejection: str, plan_kind
             '    summary = for_each_entity(handle, template_name="...", filters=[...])\n\n'
             "`query_entities_full` itself is fine for a query or reference lookup: it fetches at "
             "most 10 000 entities per call, and a larger `limit` is clamped to that cap."
+        )
+    elif llm_batching:
+        guidance = (
+            "This is not a typo: the gate enforces the script's LLM concurrency contract. "
+            "`llm_complete` and one-item `llm_map` calls are refused because they send one serial "
+            "request per call. Rewrite the LLM work as batched `llm_map` calls:\n\n"
+            "    instruction = ...  # constant across the batch (KV-cache friendly)\n"
+            "    items = [text_a, text_b, ...]  # collect a batch of at least 2 entity texts\n"
+            "    outs = llm_map(instruction, items)  # splits into batches and runs them concurrently\n"
+            "    for item, reply in zip(items, outs):\n"
+            "        ...  # outs[i] belongs to items[i]\n\n"
+            "Collect the batch of texts before calling `llm_map`; never call the LLM once per "
+            "entity and never use `llm_complete`."
         )
     else:
         guidance = (

@@ -270,8 +270,8 @@ def debug_bundle_dialog(run_id: str) -> None:
                 ui.label(
                     "Complete task diagnostics as JSON. Copy this into a coding agent to reproduce and fix the issue."
                 ).classes("text-caption text-grey-7 shrink-0 q-mb-sm")
-                ui.textarea(value=bundle).classes("w-full grow font-mono text-caption").props("readonly outlined").style(
-                    "min-height: 0"
+                ui.textarea(value=bundle).classes("w-full grow font-mono text-caption uw-fill-textarea").props(
+                    "readonly outlined"
                 )
     enter_activates(dialog, dialog.close)
     dialog.open()

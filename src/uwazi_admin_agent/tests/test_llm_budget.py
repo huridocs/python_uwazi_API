@@ -238,6 +238,25 @@ def test_ledger_snapshot_starts_empty_and_budget_is_exposed() -> None:
     assert ledger.budget is budget
 
 
+def test_ledger_reserve_counts_in_flight_reservations_and_release_frees_headroom() -> None:
+    ledger = LlmLedger(_budget(requests=2))
+    first = ledger.reserve(est_in_tokens=10, est_out_tokens=10)
+    second = ledger.reserve(est_in_tokens=10, est_out_tokens=10)
+    # The projection includes pending reservations: a third concurrent call
+    # cannot start even though no call has recorded actual usage yet.
+    with pytest.raises(LlmBudgetExceededError) as excinfo:
+        ledger.reserve(est_in_tokens=10, est_out_tokens=10)
+    assert excinfo.value.reason == "requests"
+    assert ledger.snapshot() == LlmUsage()
+    # Releasing an unissued reservation frees the slot; settling by handle
+    # works out of order and folds only real usage into the snapshot.
+    ledger.release(second)
+    third = ledger.reserve(est_in_tokens=10, est_out_tokens=10)
+    ledger.record(LlmUsage(requests=1, input_tokens=10, output_tokens=10), reservation=third)
+    ledger.record(LlmUsage(requests=1, input_tokens=10, output_tokens=10), reservation=first)
+    assert ledger.snapshot() == LlmUsage(requests=2, input_tokens=20, output_tokens=20)
+
+
 # --- formatting --------------------------------------------------------------
 
 

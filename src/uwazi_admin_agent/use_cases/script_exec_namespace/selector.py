@@ -13,6 +13,13 @@ binds exactly the read helpers plus a deterministic stdlib subset:
 
 The snippet sets ``result`` to a list of shared ids, a list of entity dicts, or
 a search-result object; the caller normalizes whatever it finds.
+
+For a task-scope selector, the snippet may additionally set ``result_limit`` to
+a positive integer when the operator condition specifies a final total or
+maximum. The task-scope resolver applies that limit AFTER its template/date/
+source filters, so an ordered over-selected candidate buffer can still fill the
+requested quota with usable entities. The test-set sampler ignores
+``result_limit``: its own ``sample_size`` is the engine-owned cap.
 """
 
 from __future__ import annotations

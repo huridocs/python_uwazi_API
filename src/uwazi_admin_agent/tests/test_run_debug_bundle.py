@@ -262,3 +262,175 @@ def test_service_bundle_raises_when_the_run_has_no_manifest(tmp_path) -> None:
 
     with pytest.raises(FileNotFoundError):
         get_run_debug_bundle(URL, "missing-run", paths=paths)
+
+
+# --- repetition collapsing ------------------------------------------------------
+
+
+def test_large_repeating_suggestions_collapse_into_aggregate_groups() -> None:
+    base = _suggestion()
+    skipped = [
+        base.model_copy(
+            update={
+                "shared_id": f"skip-{index}",
+                "op": "skipped",
+                "skip_reason": "no_match",
+                "property_name": None,
+                "proposed_value": "no match",
+            }
+        )
+        for index in range(80)
+    ]
+    updated = [
+        base.model_copy(update={"shared_id": f"upd-{index}", "entity_title": f"Entity {index}"}) for index in range(40)
+    ]
+
+    payload = build_run_debug_bundle(
+        generated_at=NOW,
+        instance_url=URL,
+        run_id="run-1",
+        manifest=_manifest(),
+        script="",
+        script_exists=True,
+        suggestions=[*skipped, *updated],
+    )
+
+    section = payload["suggestions"]
+    assert section["total"] == 120
+    collapsed = section["collapsed"]
+    assert collapsed["original_rows"] == 120
+    assert collapsed["kept_rows"] == 10
+    assert collapsed["group_count"] == 2
+    assert len(section["rows"]) == 10
+    by_count = {group["count"]: group for group in collapsed["groups"]}
+    assert by_count[80]["signature"]["op"] == "skipped"
+    assert by_count[80]["signature"]["skip_reason"] == "no_match"
+    assert len(by_count[80]["sample_shared_ids"]) == 5
+    assert by_count[80]["sample_shared_ids"][0] == "skip-0"
+    assert by_count[40]["signature"]["op"] == "update"
+    assert by_count[40]["sample_shared_ids"][0] == "upd-0"
+
+
+def test_large_drift_baseline_collapses_to_language_bucket_with_ranges() -> None:
+    from uwazi_admin_agent.domain.drift import DriftBaselineRow
+
+    rows = [
+        DriftBaselineRow(
+            run_id="run-1",
+            shared_id=f"entity-{index}",
+            language="en",
+            edit_date=1000 + index,
+            captured_at=NOW,
+        )
+        for index in range(120)
+    ]
+
+    payload = build_run_debug_bundle(
+        generated_at=NOW,
+        instance_url=URL,
+        run_id="run-1",
+        manifest=_manifest(),
+        script="",
+        script_exists=True,
+        drift_baseline=rows,
+    )
+
+    drift = payload["drift"]
+    assert len(drift["baseline"]) == 5
+    collapsed = drift["collapsed"]
+    assert collapsed["original_rows"] == 120
+    assert collapsed["kept_rows"] == 5
+    group = collapsed["groups"][0]
+    assert group["count"] == 120
+    assert group["language"] == "en"
+    assert group["edit_date_min"] == 1000
+    assert group["edit_date_max"] == 1119
+    assert group["missing_edit_date"] == 0
+    assert len(group["sample_shared_ids"]) == 5
+
+
+def test_repeated_worker_log_lines_collapse_with_counts() -> None:
+    lines = []
+    for index in range(500):
+        if index % 2 == 0:
+            lines.append(f"2026-01-01 00:00:{index % 60:02d}.000 | INFO | script query limit={index}")
+        else:
+            lines.append(f"2026-01-01 00:00:{index % 60:02d}.000 | INFO | script read page={index}")
+    log = "\n".join(lines) + "\n"
+
+    payload = build_run_debug_bundle(
+        generated_at=NOW,
+        instance_url=URL,
+        run_id="run-1",
+        manifest=_manifest(),
+        script="",
+        script_exists=True,
+        worker_log=log,
+    )
+
+    collapsed = payload["worker_log"]
+    assert collapsed is not None
+    assert collapsed != log
+    assert collapsed.endswith("\n")
+    prepared = collapsed.splitlines()
+    assert len(prepared) < 20
+    assert any("collapsed worker log: kept 6 of 500 lines" in line for line in prepared)
+    assert any("collapsed x247" in line and "script query" in line for line in prepared)
+
+
+def test_unique_worker_log_is_capped_with_a_middle_truncation_marker() -> None:
+    def _letters(value: int) -> str:
+        return "".join(chr(97 + (value // (26**power)) % 26) for power in (2, 1, 0))
+
+    log = "\n".join(f"distinct worker event token {_letters(index)}" for index in range(1000))
+
+    payload = build_run_debug_bundle(
+        generated_at=NOW,
+        instance_url=URL,
+        run_id="run-1",
+        manifest=_manifest(),
+        script="",
+        script_exists=True,
+        worker_log=log,
+    )
+
+    rendered_lines = payload["worker_log"].splitlines()
+    assert len(rendered_lines) <= 400
+    assert any("truncated middle" in line for line in rendered_lines)
+    assert rendered_lines[0] == "distinct worker event token aaa"
+    assert rendered_lines[-1] == "distinct worker event token bml"
+
+
+def test_large_repeating_audit_rows_collapse_into_summary() -> None:
+    audit = [
+        AuditRecord(
+            timestamp=NOW,
+            run_id="run-1",
+            step=AuditStep.EXECUTE,
+            op_kind="update",
+            shared_ids=[f"entity-{index}"],
+            outcome=AuditOutcome.SUCCESS,
+            detail="written",
+        )
+        for index in range(150)
+    ]
+
+    payload = build_run_debug_bundle(
+        generated_at=NOW,
+        instance_url=URL,
+        run_id="run-1",
+        manifest=_manifest(),
+        script="",
+        script_exists=True,
+        audit_log=audit,
+    )
+
+    assert len(payload["audit_log"]) == 3
+    collapsed = payload["audit_log_collapsed"]
+    assert collapsed["original_rows"] == 150
+    assert collapsed["groups"][0]["count"] == 150
+    assert collapsed["groups"][0]["signature"] == {
+        "step": "execute",
+        "op_kind": "update",
+        "outcome": "success",
+    }

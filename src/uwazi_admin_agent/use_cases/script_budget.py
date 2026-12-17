@@ -4,7 +4,7 @@ Two different budgets exist and must not be confused:
 
 - the **generation** conversation (the agent writing the script), capped by
   ``MAX_LLM_CALLS`` / ``LLM_MAX_OUTPUT_TOKENS``;
-- the **generated script's** own ``llm_complete``/``llm_map`` calls, capped by
+- the **generated script's** own ``llm_map`` calls, capped by
   the operator's budget from the wizard's caps step.
 
 Only the second one is operator-editable per task. The generator must know it:
@@ -39,18 +39,23 @@ def render_script_budget_section(budget: LlmBudget | None) -> str:
     if not script_budget_enabled(budget):
         return (
             "SCRIPT LLM BUDGET: DISABLED.\n"
-            f"The approved caps for the generated script's `llm_complete`/`llm_map` calls are "
+            f"The approved caps for the generated script's `llm_map` calls are "
             f"{requests} and {money}. A 0 on either cap aborts the first call and stops the "
-            "planning pass, so do NOT call the LLM helpers: compute every value in pure Python."
+            "planning pass, so do NOT call the LLM helper: compute every value in pure Python."
         )
     return (
         "SCRIPT LLM BUDGET (for the generated script — approved at task creation)\n"
         f"The operator approved at most {requests} and {money} for the script's own "
-        "`llm_complete`/`llm_map` calls. This allowance applies ONLY to those calls, never to "
+        "`llm_map` calls. This allowance applies ONLY to those calls, never to "
         "your generation conversation.\n"
         "Use the LLM where genuine model judgment improves the result and pure Python cannot "
         "compute the value reliably — free-text extraction, a classification, or a summary that "
-        "needs understanding — and batch with `llm_map` so many entities fit in few requests. "
+        "needs understanding — and batch with `llm_map` so many entities fit in few requests "
+        "(batches run with bounded concurrency). `llm_complete` is forbidden and rejected by the "
+        "lint; collect at least two entity texts into `items` and call `llm_map` once per batch. "
+        "Keep the `instruction` text byte-identical "
+        "across calls in a loop and put entity-specific data only in `items`, so the "
+        "provider's KV cache reuses the unchanged prompt prefix. "
         "Prefer pure Python where it is deterministic and sufficient, and never call the LLM "
         "speculatively or to re-derive a value the discovery reads already carry. The caps are "
         "hard: a call beyond them aborts the planning pass, so design the script to finish "

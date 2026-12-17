@@ -31,7 +31,11 @@ from uwazi_admin_agent.use_cases.parallel_script_helpers import (
     build_parallel_read_helpers,
     build_parallel_write_helpers,
 )
-from uwazi_admin_agent.use_cases.script_safety import materialisation_problem, validate_script_source
+from uwazi_admin_agent.use_cases.script_safety import (
+    llm_batching_problem,
+    materialisation_problem,
+    validate_script_source,
+)
 from uwazi_admin_agent.use_cases.throttle_controller import ThrottleController
 from uwazi_agent.ports.entity_api_port import EntityApiPort
 from uwazi_agent.ports.relationship_api_port import RelationshipApiPort
@@ -424,15 +428,20 @@ def run_script_sync(
     contents; the side effects are whatever the bound helpers do.
 
     Source is rejected by :func:`validate_script_source` BEFORE ``exec`` (the
-    static introspection gate) and by :func:`materialisation_problem` (a script
+    static introspection gate), by :func:`materialisation_problem` (a script
     that discovers the entity set and reads it in Python grows with the scope;
-    it must use ``for_each_entity``). The pass is bounded by a wall-clock
+    it must use ``for_each_entity``), and by :func:`llm_batching_problem`
+    (``llm_complete`` / single-item ``llm_map`` calls are serial; LLM work must
+    be batched through ``llm_map``). The pass is bounded by a wall-clock
     deadline.
     """
     rejection = validate_script_source(code)
     if rejection is not None:
         return None, rejection
     rejection = materialisation_problem(code)
+    if rejection is not None:
+        return None, rejection
+    rejection = llm_batching_problem(code)
     if rejection is not None:
         return None, rejection
     try:

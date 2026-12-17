@@ -619,14 +619,16 @@ def test_prompt_flags_v2_text_reference_residual_risk() -> None:
 
 
 def test_prompt_documents_the_llm_helpers() -> None:
-    """Prediction passes may call the LLM per entity; the prompt must document
-    both helpers, the one-output-per-input contract of `llm_map`, and the
-    clean-halt budget rule (otherwise the LLM either never uses them or retries
-    in a loop after the budget stops the pass)."""
-    assert "llm_complete(instruction, text)" in SYSTEM_PROMPT
+    """Prediction passes must batch LLM work through `llm_map`; the prompt must
+    forbid `llm_complete`, document the one-output-per-input contract, and pin
+    the clean-halt budget rule so the LLM does not retry after the budget stops
+    the pass."""
+    assert "llm_complete(instruction, text) — FORBIDDEN" in SYSTEM_PROMPT
     assert "llm_map(instruction, items)" in SYSTEM_PROMPT
     assert "ONE OUTPUT PER" in SYSTEM_PROMPT
-    assert "ALWAYS prefer" in SYSTEM_PROMPT
+    assert "ALWAYS batch this way" in SYSTEM_PROMPT
+    assert "never once per entity" in SYSTEM_PROMPT
+    assert "one-item literal list" in SYSTEM_PROMPT
     assert "BUDGET (CRITICAL)" in SYSTEM_PROMPT
     assert "never retry inside a loop" in SYSTEM_PROMPT
     assert "the pass STOPS" in SYSTEM_PROMPT
@@ -697,6 +699,15 @@ def test_prompt_has_document_extraction_section() -> None:
         'seg["paragraphs"]',
     ):
         assert token in SYSTEM_PROMPT, token
+
+
+def test_prompt_guards_page_caps_and_evidence_grounding() -> None:
+    """Generated scripts must not widen a capped read or accept scattered tokens as a quote."""
+    assert 'never fall back to `seg["text"]` or another whole-document text' in SYSTEM_PROMPT
+    assert "An entity with nothing in the capped slice is" in SYSTEM_PROMPT
+    assert "accept the\n       quote only when it actually occurs in the source text" in SYSTEM_PROMPT
+    assert "Never treat scattered keyword tokens as proof" in SYSTEM_PROMPT
+    assert "every selected value must keep its own supporting passage" in SYSTEM_PROMPT
 
 
 def test_prompt_pins_the_verbatim_segment_labels() -> None:
