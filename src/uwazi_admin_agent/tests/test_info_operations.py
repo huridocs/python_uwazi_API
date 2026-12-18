@@ -64,6 +64,33 @@ def test_add_info_marks_a_row_to_keep_beside_changes() -> None:
     ]
 
 
+def test_record_no_work_records_kept_display_only_evidence() -> None:
+    records: list[dict] = []
+    record_no_work = _dry_run_write_helpers(records)["record_no_work"]
+
+    result = record_no_work(
+        "0 of 11,016 Document entities need a year: all already have one",
+        detail="scanned 11,016 across 10 type partitions; 0 extraction errors",
+    )
+
+    assert result["success"] is True
+    assert result["shared_id"] == "info-0"
+    assert records == [
+        {
+            "op": INFO_OP,
+            "shared_id": "info-0",
+            "title": "0 of 11,016 Document entities need a year: all already have one",
+            "children": ["scanned 11,016 across 10 type partitions; 0 extraction errors"],
+            "keep": True,
+            "no_work": True,
+        }
+    ]
+    rows = records_to_suggestions("run1", records)
+    assert [row.op for row in rows] == [INFO_OP, INFO_OP]
+    assert rows[0].proposed_value == records[0]["title"]
+    assert rows[1].proposed_value == records[0]["children"][0]
+
+
 def test_info_only_plan_keeps_its_answer() -> None:
     rows = records_to_suggestions(
         "run1",

@@ -333,6 +333,8 @@ def test_real_namespace_unwired_file_helpers_raise_runtime_error() -> None:
         file_repository=None,
     )
     assert namespace["__builtins__"] is SANDBOX_BUILTINS
+    assert callable(namespace["record_no_work"])
+    assert namespace["record_no_work"]("nothing to do")["success"] is True
     code = """
 e1 = e2 = "no-raise"
 try:

@@ -96,6 +96,35 @@ def test_an_all_skipped_change_plan_is_legitimate_entity_evidence() -> None:
     assert outcome.has_runnable_work is False
 
 
+def test_a_changes_plan_with_explicit_no_work_evidence_is_accepted() -> None:
+    """An empty target set is a completed no-op when the script says so explicitly.
+
+    The scan found every candidate already satisfies the condition. Only the
+    structured ``no_work`` marker counts; a plain info row with the same text
+    stays refused.
+    """
+    record = {
+        "op": "info",
+        "shared_id": "info-0",
+        "title": "0 of 3 entities need a value: all already have one",
+        "children": ["scanned 3; 3 already complete"],
+        "keep": True,
+        "no_work": True,
+    }
+    rendered = [
+        _row(op="info", shared_id="info-0", proposed_value=record["title"]),
+        _row(op="info", shared_id="info-0", proposed_value=record["children"][0], detail_key="info-child-0"),
+    ]
+
+    assert plan_refusal([record], rendered, "changes") is None
+    outcome = plan_outcome([record], rendered)
+    assert outcome.no_work_rows == 1
+    assert outcome.change_rows == 0
+
+    plain_info = {key: value for key, value in record.items() if key != "no_work"}
+    assert plan_refusal([plain_info], rendered, "changes") is not None
+
+
 def test_the_skipped_rows_beside_real_changes_are_not_counted_as_the_plan() -> None:
     records = [
         {"op": "update", "shared_id": "s1"},

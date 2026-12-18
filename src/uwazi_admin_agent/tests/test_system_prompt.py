@@ -753,6 +753,15 @@ def test_prompt_enforces_plan_kind_and_rejects_info_only_change_plans() -> None:
     assert 'A `plan_kind="changes"` plan with no change row and no' in SYSTEM_PROMPT
 
 
+def test_prompt_documents_explicit_no_work_evidence_for_empty_change_plans() -> None:
+    """An empty target set is accepted only with explicit record_no_work evidence."""
+    assert "record_no_work(title, detail=None)" in SYSTEM_PROMPT
+    assert "A genuinely EMPTY change is NOT a failure" in SYSTEM_PROMPT
+    assert "That explicit evidence is ACCEPTED" in SYSTEM_PROMPT
+    assert "`record_no_work` row is REJECTED as a failed generation" in SYSTEM_PROMPT
+    assert "A `changes` plan with no change row, no skipped/matched row and no" in SYSTEM_PROMPT
+
+
 def test_prompt_query_example_uses_the_real_query_entities_full_contract() -> None:
     """`query_entities_full` requires `mode` and returns list[dict].
 

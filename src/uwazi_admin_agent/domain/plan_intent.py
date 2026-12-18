@@ -59,7 +59,10 @@ class PlanOutcome:
     hydration and the no-op filter — not the number of records the script
     emitted. ``unchanged_rows`` counts the property writes whose value Uwazi
     already had; those become display-only ``matched`` rows. ``skipped_rows``
-    counts the per-entity skipped outcomes.
+    counts the per-entity skipped outcomes. ``no_work_rows`` counts explicit
+    ``record_no_work`` evidence rows: the script scanned its discovered set and
+    found every candidate already satisfies the requested condition, so a
+    zero-change plan is a completed no-op rather than a failed generation.
     """
 
     change_rows: int
@@ -68,6 +71,7 @@ class PlanOutcome:
     file_rows: int
     matched_rows: int = 0
     skipped_rows: int = 0
+    no_work_rows: int = 0
 
     @property
     def has_runnable_work(self) -> bool:
@@ -106,6 +110,7 @@ def plan_outcome(
     file_rows = sum(1 for record in records if _record_op(record) in FILE_RECORD_OPS)
     recorded_changes = sum(1 for record in records if _record_op(record) in TABLE_CHANGE_OPS)
     recorded_info = sum(1 for record in records if _record_op(record) == INFO_OP)
+    no_work_rows = sum(1 for record in records if _record_op(record) == INFO_OP and record.get("no_work") is True)
 
     if suggestions is None:
         return PlanOutcome(
@@ -114,6 +119,7 @@ def plan_outcome(
             info_rows=recorded_info,
             file_rows=file_rows,
             skipped_rows=sum(1 for record in records if _record_op(record) == SKIPPED_OP),
+            no_work_rows=no_work_rows,
         )
     change_rows = sum(1 for row in suggestions if row.op not in DISPLAY_ONLY_OPS)
     info_parents = sum(1 for row in suggestions if row.op == INFO_OP and row.detail_key is None)
@@ -125,6 +131,7 @@ def plan_outcome(
         file_rows=file_rows,
         matched_rows=matched_rows,
         skipped_rows=sum(1 for row in suggestions if row.op == SKIPPED_OP),
+        no_work_rows=no_work_rows,
     )
 
 
@@ -150,6 +157,9 @@ def plan_refusal(
       each entity keeps a display-only ``matched`` row;
     - a ``changes`` plan whose entities were all skipped is accepted — each
       entity keeps a display-only ``skipped`` row with its reason;
+    - a ``changes`` plan that explicitly recorded ``record_no_work`` evidence
+      after scanning (every candidate already satisfies the condition) is
+      accepted — the evidence row explains the empty result;
     - a ``changes`` plan with no runnable row and no result evidence (only
       info rows, or nothing at all) is refused: the generation gave up, and
       committing its failure report as "the table" is what hid the problem.
@@ -187,6 +197,13 @@ def plan_refusal(
         # the skipped rows explain exactly what happened for each entity.
         return None
 
+    if outcome.no_work_rows:
+        # The script scanned its discovered set and explicitly recorded that
+        # every candidate already satisfies the requested condition. That is
+        # a completed no-op, not a failed generation: the evidence row states
+        # what was scanned and why nothing needs changing.
+        return None
+
     if outcome.file_rows:
         return (
             "The generated script records FILE deletions but no change row the review table can run. "
@@ -205,9 +222,12 @@ def plan_refusal(
         "display-only: they change nothing in Uwazi and cannot be run, so this is a failed "
         "generation, not a review table. A change plan must record ONE change per entity with "
         "`update_entities`/`update_entities_parallel`/`create_entities`/`delete_entities`/... . "
-        "If the target set was genuinely EMPTY, inspect it with a plan_kind='query' prompt first "
-        "(or widen the selection) — an empty change plan is rejected on purpose, because it is "
-        "indistinguishable from a script that could not compute its values."
+        "If the target set was genuinely EMPTY because every candidate already satisfies the "
+        "requested condition, finish the scan and call `record_no_work(title, detail=...)` with "
+        "the exact counts — that explicit evidence is accepted; a plan with no change, skipped/"
+        "matched row and no `record_no_work` is rejected on purpose, because it is "
+        "indistinguishable from a script that could not compute its values. To inspect an empty "
+        "selection before changing anything, use a plan_kind='query' prompt (or widen the selection)."
     )
     if headlines:
         message += " Info row(s): " + " | ".join(headlines[:5]) + (" …" if len(headlines) > 5 else "") + "."

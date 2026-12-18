@@ -50,6 +50,7 @@ from .dry_run import (
     _dry_run_query_entities_unwired,
     _dry_run_write_helpers,
     _noop_add_info,
+    _noop_record_no_work,
     _noop_record_skipped,
 )
 from .entity_stream import build_for_each_entity_helper
@@ -185,6 +186,7 @@ def build_real_exec_namespace(
         **intercept.decorate(crud),
         **build_parallel_write_helpers(entity_api, relationship_api, intercept, tool_cache, default_language, executor),
         "add_info": _noop_add_info,
+        "record_no_work": _noop_record_no_work,
         "record_skipped": _noop_record_skipped,
         "move_files_to_entity": _build_move_files_real_helper(entity_repository, file_repository, loop, default_language),
         **build_parallel_move_files_helper(entity_repository, file_repository, default_language, executor),

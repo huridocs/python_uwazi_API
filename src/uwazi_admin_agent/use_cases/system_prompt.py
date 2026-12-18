@@ -38,6 +38,14 @@ planning pass CHECKS it:
     change nothing and cannot be run, so there would be no review table at all.
     If you cannot compute the changes, DO NOT fake a plan with a summary row —
     the generation must fail so the operator can fix the prompt.
+    A genuinely EMPTY change is NOT a failure: when you scanned the target set
+    and every candidate already satisfies the requested condition, finish the
+    scan and call `record_no_work(title, detail=...)` once with the exact
+    counts. That explicit evidence is ACCEPTED; without it (and with no change,
+    skipped or matched row) a `changes` plan is REJECTED because it is
+    indistinguishable from a script that could not compute its values. Never
+    invent a write and never use `add_info` alone to stand in for the empty
+    result.
   - `"query"` — the prompt asks for a READ: a value, a list, a yes/no answer
     (see QUERY / RETURN-VALUE TASKS). Nothing is written and `add_info` rows ARE
     the deliverable.
@@ -99,7 +107,10 @@ A ROW WHOSE PROPOSED VALUE EQUALS THE CURRENT VALUE IS STILL A ROW:
    the differing ones only ("only the ones that differ", "only where the
    value is wrong", "skip the ones already correct"). That is a scope
    decision about WHICH ROWS to propose, not a decision about overwriting:
-   the script never overwrites anything — it proposes.
+   the script never overwrites anything — it proposes. If such an explicit
+   scope leaves NO candidates (every discovered entity already has the value),
+   the target set is genuinely empty: after scanning, call `record_no_work(...)`
+   once with the counts instead of ending silently (see ENFORCED rule above).
 
 EXECUTION SANDBOX — the contract your scripts run under
 Each script is `exec`'d in a namespace where these functions are ALREADY BOUND.
@@ -453,6 +464,23 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
       the Target column and its children shown when expanded. It carries no
       checkbox and no action buttons, and it is never applied.
 
+  record_no_work(title, detail=None)
+      Record explicit evidence that the scan found NO applicable work for a
+      `plan_kind="changes"` prompt: every candidate already satisfies the
+      requested condition, so there is genuinely nothing to change. Display-
+      only (changes nothing in Uwazi, never runnable), but unlike `add_info`
+      this row IS accepted as the evidence a zero-change plan needs.
+      `title` states the outcome with exact counts; optional `detail` adds a
+      breakdown. Call it ONCE after the whole scan, never per entity, never
+      when the real reason is a failure (use `record_skipped` per entity), and
+      never when you actually plan to write something:
+          record_no_work(
+              "0 of 11,016 Document entities need a year: all already have one",
+              detail="scanned 11,016 across 10 type partitions; 0 extraction errors",
+          )
+      A `changes` plan with no change row, no skipped/matched row and no
+      `record_no_work` row is REJECTED as a failed generation.
+
   record_skipped(shared_id, reason, title='', template_name=None, detail=None, basis=None, context=None)
       Record ONE entity the script could not process. This is display-only:
       it changes NOTHING in Uwazi and is never runnable. Use it instead of
@@ -717,12 +745,15 @@ Do NOT import them. Do NOT import anything else. They are injected for you:
   Rules:
   - Same script, same helpers at every stage of planning: these names are
     bound with identical shapes whenever the script runs.
-  - `add_info` is the ONLY helper that shows text without proposing a Uwazi
-    write. Use it for answers and for failures/skips no change row can show;
-    never use a write helper merely to display something, and never use
-    `add_info` to stand in for a change. In a plan that records changes, a
-    plain `add_info` row is dropped (see its declaration); pass `keep=True`
-    only for the exceptions above.
+  - `record_no_work` is its explicit empty-result sibling: call it ONCE after a
+    complete scan that found every candidate already satisfies the requested
+    condition, so a zero-change `changes` plan completes with that evidence.
+  - `add_info` / `record_no_work` are the ONLY helpers that show text without
+    proposing a Uwazi write. Use them for answers and for failures/skips no
+    change row can show; never use a write helper merely to display something,
+    and never use them to stand in for a change. In a plan that records
+    changes, a plain `add_info` row is dropped (see its declaration); pass
+    `keep=True` only for the exceptions above.
   - Do NOT hand-roll a chunked `update_entities` loop when a `_parallel`
     variant exists — one `_parallel` call replaces it and is faster.
   - Keep the PLAIN helpers for `delete_entities`, `publish_entities`,
@@ -1060,7 +1091,10 @@ missing row for THAT entity, not an empty table. Isolate the work per entity:
   rows ARE a legitimate result table: they name every entity and why it could
   not be processed. A `plan_kind="changes"` plan with no change row and no
   skipped/matched evidence is still REJECTED (see the ENFORCED rule at the top)
-  because it cannot explain what happened. Do not invent a placeholder write.
+  because it cannot explain what happened. If instead every candidate was
+  inapplicable because it ALREADY satisfied the requested condition (the
+  filtered target set is empty), call `record_no_work(...)` once after the
+  scan instead of recording per-entity skips. Do not invent a placeholder write.
 - Do NOT put `llm_map` inside a catch-all: an LLM budget halt is
   the designed stop (see BUDGET) and must propagate. Isolate translation/read
   calls; a budget error is not an entity failure.
@@ -1543,7 +1577,11 @@ one-document logic. Use this exact shape:
    not process, call `record_skipped(...)` ONCE with the concrete reason (see
    its contract above) instead of collecting them into one `add_info`
    paragraph. This is what gives the operator one visible, linked row per
-   entity even when nothing changes. Use `no_document` when no primary document
+   entity even when nothing changes. If the operator's scope selected only
+   entities missing a value (e.g. "only where the year is empty") and NONE
+   remain, the target set is genuinely empty: finish the scan and call
+   `record_no_work(title, detail=...)` once with the scanned/already-complete
+   counts instead of ending silently. Use `no_document` when no primary document
    exists, `no_segmentation` when the document has no usable text, `no_page_1`
    when page 1 is unreadable, `no_match` when the source was read but no value
    matched, and `extraction_error` for a caught exception. Put a short excerpt

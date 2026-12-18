@@ -738,6 +738,31 @@ result = ["s1", "s2", "s3"]
     assert [row.op for row in rows] == ["info", "info", "info", "info"]
 
 
+def test_a_changes_plan_with_explicit_no_work_evidence_completes(store: SqliteSuggestionStore) -> None:
+    """The empty-target case: a change prompt where every entity already matches.
+
+    The script scanned its candidates and recorded that none need work. The
+    pass must complete with that display-only evidence row instead of being
+    refused as a failed generation.
+    """
+    script = """
+add_info("Scanned 3 entities", ["3 already have a year"], keep=True)
+record_no_work(
+    "0 of 3 entities need a year: all already have one",
+    detail="scanned 3; 3 already complete; 0 extraction errors",
+)
+result = "0 year proposals; 3 already had a year"
+"""
+
+    pass_row = asyncio.run(_use_case(store).run(script, "empty-target", _budget(), plan_kind="changes"))
+
+    assert pass_row.status is PredictionAttemptStatus.COMPLETED
+    assert pass_row.refused_commit is False
+    rows, _total = store.query("empty-target", SuggestionFilter())
+    assert any("all already have one" in str(row.proposed_value) for row in rows)
+    assert any("0 extraction errors" in str(row.proposed_value) for row in rows)
+
+
 def test_a_changes_plan_records_no_changes_is_rejected_before_merging(store: SqliteSuggestionStore) -> None:
     from uwazi_admin_agent.use_cases.generate_predictions_use_case import PredictionPassError
 

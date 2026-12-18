@@ -28,6 +28,12 @@ def _noop_add_info(title: str, children: list | tuple | str | None = None, keep:
     return {"success": True}
 
 
+def _noop_record_no_work(title: str, detail: str | None = None) -> dict:
+    """A record-free ``record_no_work`` for namespaces that build no table."""
+    del title, detail
+    return {"success": True}
+
+
 def _noop_record_skipped(
     shared_id: str,
     reason: str,
@@ -316,6 +322,34 @@ def _dry_run_write_helpers(records: list[dict[str, Any]]) -> dict[str, Any]:
         logger.info("dry-run record: add_info {}", shared_id)
         return {"success": True, "shared_id": shared_id}
 
+    def record_no_work(title: str, detail: str | None = None) -> dict:
+        """Record explicit evidence that the scan found NO applicable work.
+
+        Use ONLY after the script has scanned its discovered set and every
+        candidate already satisfies the requested condition (the target set is
+        genuinely empty). This is display-only and changes nothing in Uwazi,
+        but unlike a plain ``add_info`` row it counts as the required evidence
+        for an empty ``plan_kind="changes"`` plan, so the pass completes with
+        this explanation row instead of being rejected as a failed generation.
+        Not for failures or skips (use ``record_skipped`` per entity) and not
+        for queries (declare ``plan_kind="query"`` and use ``add_info``).
+        """
+        nonlocal info_count
+        shared_id = f"info-{info_count}"
+        detail_text = "" if detail is None else str(detail)
+        record: dict[str, Any] = {
+            "op": "info",
+            "shared_id": shared_id,
+            "title": "" if title is None else str(title),
+            "children": [detail_text] if detail_text else [],
+            "keep": True,
+            "no_work": True,
+        }
+        _append_record(records, record)
+        info_count += 1
+        logger.info("dry-run record: no_work {}", shared_id)
+        return {"success": True, "shared_id": shared_id}
+
     return {
         "create_entities": create_entities,
         "update_entities": update_entities,
@@ -325,6 +359,7 @@ def _dry_run_write_helpers(records: list[dict[str, Any]]) -> dict[str, Any]:
         "set_publish_status": set_publish_status,
         "create_relationships": create_relationships,
         "add_info": add_info,
+        "record_no_work": record_no_work,
         "record_skipped": record_skipped,
         "_dry_run_records": records,
     }
