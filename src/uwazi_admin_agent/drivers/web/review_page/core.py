@@ -11,6 +11,7 @@ from nicegui import background_tasks, context, ui
 
 from uwazi_admin_agent.configuration import REVIEW_PAGE_SIZE
 from uwazi_admin_agent.domain.relationship_values import RELATIONSHIP_TYPE, shared_ids_of
+from uwazi_admin_agent.domain.select_values import SELECT_TYPES
 from uwazi_admin_agent.domain.suggestion import (
     CREATE_OPS,
     DISPLAY_ONLY_OPS,
@@ -94,6 +95,8 @@ from uwazi_admin_agent.drivers.web.run_service import (
     relationship_titles_pending,
     restore_ids,
     revert_entities_selection,
+    select_value_catalog,
+    select_value_catalog_cached,
     update_table_from_uwazi,
     validation_summary,
 )
@@ -223,9 +226,9 @@ def _apply_drift_state(
             "missing": stored.missing_count,
             "files": stored.files_count,
         }
-        # A window-limited VALID check says "(limited)" beside its time: the
-        # check ran and found no recent changes, but it could not compare the
-        # whole template. The verdict also NAMES the instance it is about:
+        # A window-limited VALID check still reads "Up to date": the check ran
+        # and found no recent changes; its limited note stays in the tooltip.
+        # The verdict also NAMES the instance it is about:
         # two windows on two instances look identical, so a bare "Up to date"
         # does not say which Uwazi the table matches. The tooltip keeps the
         # full sentence.
@@ -567,7 +570,14 @@ def _change_table(state: dict[str, Any]) -> None:
                 <div class="sub-item-values">
                   <div class="sub-value">
                     <span class="sub-value-label">{{ c.current_label || 'Current' }}</span>
-                    <div class="sub-value-text sub-current" :title="c.current_full">{{ c.current || '—' }}</div>
+                    <div v-if="c.select_type && c.current_values && c.current_values.length"
+                         class="sub-values sub-values-current">
+                      <q-chip v-for="(label, index) in c.current_values" :key="label" dense outline color="grey-8"
+                              text-color="grey-9">{{ label }}<span
+                              v-if="c.current_value_loading && c.current_value_loading[index]"
+                              class="chip-loading">(loading label <q-spinner size="12px" color="grey-8" />)</span></q-chip>
+                    </div>
+                    <div v-else class="sub-value-text sub-current" :title="c.current_full">{{ c.current || '—' }}</div>
                   </div>
                   <div class="sub-value">
                     <span class="sub-value-label">Suggestion</span>
@@ -575,7 +585,9 @@ def _change_table(state: dict[str, Any]) -> None:
                       <q-chip v-for="v in c.values" :key="v.label" dense
                               :color="v.accepted ? 'green-2' : (c.is_validation ? 'grey-3' : 'red-2')"
                               :text-color="v.accepted ? 'green-10' : (c.is_validation ? 'grey-8' : 'red-10')"
-                              :icon="v.accepted ? 'check' : (c.is_validation ? null : 'close')">{{ v.label }}</q-chip>
+                              :icon="v.accepted ? 'check' : (c.is_validation ? null : 'close')">{{ v.label
+                              }}<span v-if="v.label_loading" class="chip-loading">(loading label <q-spinner
+                              size="12px" color="grey-8" />)</span></q-chip>
                       <span v-if="c.extra_selection" class="rec-extra">{{ c.extra_selection }}</span>
                     </div>
                     <div v-else class="sub-value-text sub-proposed" :title="c.proposed_full">
@@ -1741,6 +1753,30 @@ def _reload_table(state: dict[str, Any]) -> None:
         titles = relationship_titles(relationship_rows, fetch=False) if relationship_rows else {}
         if relationship_rows and relationship_titles_unwarmed(relationship_rows):
             _schedule_relationship_titles_warm(state, relationship_rows)
+        # Select/multiselect values are thesaurus ids until their label catalog
+        # is warmed (per template+property). Read only the cache here; warm
+        # missing catalogs off the event loop and repaint when ready.
+        select_keys: list[tuple[str | None, str | None]] = []
+        for item in rows:
+            item_types = types_for[id(item)]
+            for sub in item.subs:
+                if item_types.get(sub.property_name or "") in SELECT_TYPES:
+                    key = (sub.template_name, sub.property_name)
+                    if key not in select_keys:
+                        select_keys.append(key)
+        select_catalogs: dict[tuple[str | None, str | None], dict[str, str]] = {}
+        select_loading: set[tuple[str | None, str | None]] = set()
+        select_credentials = credentials_for_instance(base_url)
+        for key in select_keys:
+            if select_credentials is None:
+                select_catalogs[key] = {}
+                continue
+            catalog, loaded = select_value_catalog_cached(base_url, select_credentials.user, key[0], key[1])
+            select_catalogs[key] = catalog
+            if not loaded:
+                select_loading.add(key)
+        if select_loading and select_credentials is not None:
+            _schedule_select_catalogs_warm(state, base_url, select_credentials, select_loading)
         payloads = [
             operation_row(
                 item,
@@ -1750,6 +1786,8 @@ def _reload_table(state: dict[str, Any]) -> None:
                 types=types_for[id(item)],
                 titles=titles,
                 feedback_marks=feedback_marks,
+                select_catalogs=select_catalogs,
+                select_loading=select_loading,
             )
             for item in rows
         ]
@@ -1837,8 +1875,14 @@ def _schedule_drift_check(state: dict[str, Any]) -> None:
     if now - last < 10.0:
         return
     state["_drift_checked_at"] = now
+    client = state.get("_client")
+    if client is None:
+        try:
+            client = context.client
+        except RuntimeError:
+            return
     background_tasks.create(
-        _check_drift_now(state, notify=False, client=context.client),
+        _check_drift_now(state, notify=False, client=client),
         name=f"drift {state['run_id']}",
     )
 
@@ -2066,6 +2110,70 @@ async def _load_relationship_titles(
         logger.debug("client gone before title repaint")
 
 
+def _schedule_select_catalogs_warm(
+    state: dict[str, Any],
+    instance: str,
+    credentials: Any,
+    keys: set[tuple[str | None, str | None]],
+) -> None:
+    """Warm thesaurus label catalogs for select/multiselect rows off the event loop."""
+    warming = state.setdefault("_select_catalog_warming", set())
+    pending = sorted(
+        (key for key in keys if key not in warming and key[0] and key[1]),
+        key=lambda key: (key[0] or "", key[1] or ""),
+    )
+    if not pending:
+        return
+    client = state.get("_client")
+    if client is None:
+        try:
+            client = context.client
+        except RuntimeError:
+            return
+    warming.update(pending)
+    background_tasks.create(
+        _load_select_catalogs(state, instance, credentials, pending, client),
+        name=f"select catalogs {state['run_id']}",
+    )
+
+
+async def _load_select_catalogs(
+    state: dict[str, Any],
+    instance: str,
+    credentials: Any,
+    keys: list[tuple[str | None, str | None]],
+    client: Any,
+) -> None:
+    try:
+        for template_name, property_name in keys:
+            if not template_name or not property_name:
+                continue
+            await asyncio.to_thread(
+                select_value_catalog,
+                instance,
+                template_name,
+                property_name,
+                credentials.user,
+                credentials.password,
+            )
+    except Exception:  # noqa: BLE001 — labels are display-only
+        logger.exception("could not warm thesaurus catalogs")
+    finally:
+        state.setdefault("_select_catalog_warming", set()).difference_update(keys)
+    if getattr(client, "is_deleted", False):
+        return
+    try:
+        with client:
+            if state.get("instance_url") != instance:
+                return
+            _reload_table(state)
+            from .entity_window import _refresh_entity_window
+
+            _refresh_entity_window(state)
+    except RuntimeError:
+        logger.debug("client gone before select-label repaint")
+
+
 def _revert_sub_clicked(state: dict[str, Any], args: Any) -> None:
     """Revert ONE property's write (the suboperation's own undo)."""
     from .entity_window import _revert_suboperation_clicked
@@ -2216,8 +2324,7 @@ def _render_performance(state: dict[str, Any]) -> None:
             "fresh": "Unseen test set",
             "pending": "Test set ready — not scored yet",
             "stale": "Test set changed — score out of date",
-            "contaminated": "Used for fixes — regression score only",
-        }.get(summary["state"], summary["state"])
+        }.get(summary["state"])
         color = "teal" if summary["state"] == "fresh" else "orange"
         label = _validation_property_text(state, validation.property_name)
         with ui.row().classes("items-baseline gap-1 no-wrap"):
@@ -2229,7 +2336,8 @@ def _render_performance(state: dict[str, Any]) -> None:
             ui.label(score.value_text()).classes("text-subtitle1 text-bold uw-banner-value")
             if score.detail():
                 ui.label(score.detail()).classes("text-caption text-grey-6")
-        ui.badge(state_word).props(f"color={color}").classes("q-ml-sm")
+        if state_word:
+            ui.badge(state_word).props(f"color={color}").classes("q-ml-sm")
 
 
 def _validation_property_text(state: dict[str, Any], property_name: str) -> str:

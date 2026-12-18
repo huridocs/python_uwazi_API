@@ -3,14 +3,16 @@
 The chat opens with the run's ORIGINAL prompt and the validation step's resolved
 clarifications (both read-only context), then the operator types free-form
 requests. The chat has ONE input action: **Send**. Sending appends the request
-as its OWN bubble and triggers the LLM CLARIFICATION step; the clarifying
-questions open in their own modal (the same checkbox cards as the New task
-wizard's validation step). The operator's answers are folded into the SAME
-bubble as that request, in the wizard's ``Clarifications (resolved during
-validation):`` format, so every bubble has the same shape. The clarification
-step's restatement ("Understanding") and its questions are shown as context
-bubbles AND recorded in the history, so the generation LLM receives them too —
-a change request read as a report is visible before the Run.
+as its OWN bubble; adding to the conversation never triggers the LLM
+clarification step or its questions. Pressing Run is the moment clarification
+runs: the clarifying questions open in their own modal (the same checkbox cards
+as the New task wizard's validation step), and answering or skipping them
+continues into the regeneration and review-table rebuild. The operator's
+answers are folded into the SAME bubble as that request, in the wizard's
+``Clarifications (resolved during validation):`` format, so every bubble has the
+same shape. The clarification step's restatement ("Understanding") and its
+questions are shown as context bubbles AND recorded in the history, so the
+generation LLM receives them too.
 
 Every prompt bubble carries a status badge: **Run** once the prompt is part of
 the script's current prompt, **Not run yet** while it waits for the Run button.
@@ -621,12 +623,12 @@ def _discard_corrections(state: dict[str, Any], card: Any) -> None:
     except Exception as exc:  # noqa: BLE001
         ui.notify(f"Failed to discard prompt feedback: {exc}", type="negative")
         return
-    with state["_client"]:
-        if not card.is_deleted:
-            card.delete()
     state["corrections"] = []
     state["_correction_cards"] = [item for item in state.get("_correction_cards", []) if item is not card]
     _notify_feedback_changed(state)
+    with state["_client"]:
+        if not card.is_deleted:
+            card.delete()
 
 
 def _send_corrections(
@@ -656,12 +658,12 @@ def _send_corrections(
             return
         corrections = [entry.model_copy(update={"reason": entry.reason or reason}) for entry in corrections]
     request = combined_correction_request([correction_of(entry) for entry in corrections])
-    with state["_client"]:
-        if not card.is_deleted:
-            card.delete()
     state["corrections"] = []
     state["_correction_cards"] = []
     _notify_feedback_changed(state)
+    with state["_client"]:
+        if not card.is_deleted:
+            card.delete()
     _submit_request(state, request, feedback_ids=entry_ids)
 
 
@@ -678,14 +680,13 @@ def _send(state: dict[str, Any], request_input: Any) -> None:
 
 
 def _submit_request(state: dict[str, Any], request: str, feedback_ids: list[int] | None = None) -> None:
-    """Persist one operator request and start the clarification turn.
+    """Persist one operator request as its own bubble (no clarification yet).
 
-    The clarification is fed the WHOLE folded context so far —
-    ``build_final_prompt_from_chat``: the original prompt, the validation
-    clarifications, every earlier request with its answers and every earlier
-    understanding — so it neither re-asks what was resolved nor loses the run's
-    original intent. The turn runs on the configured default caps: this flow
-    does NOT ask for spend approval.
+    The clarification runs only when the operator presses Run, so adding a
+    prompt or a fix never interrupts them with questions. The folded prompt
+    still carries the whole context — ``build_final_prompt_from_chat``: the
+    original prompt, the validation clarifications, every earlier request with
+    its answers and every earlier understanding.
     """
     if state["busy"]:
         return
@@ -715,19 +716,22 @@ def _submit_request(state: dict[str, Any], request: str, feedback_ids: list[int]
             attach_feedback_to_turn(page_instance_url(), state["thread_id"], persisted.id, feedback_ids)
         except Exception as exc:  # noqa: BLE001
             ui.notify(f"Failed to attach prompt feedback: {exc}", type="negative")
-    _set_busy(state, True, "Reading your request…")
-    prompt = build_final_prompt_from_chat(state["history"])
-    background_tasks.create(_do_clarify(state, prompt), name=f"clarify prompt {state['run_id']}")
+    _refresh_run_button(state)
     _scroll_to_bottom(state)
 
 
-async def _do_clarify(state: dict[str, Any], prompt: str) -> None:
+async def _do_clarify(
+    state: dict[str, Any],
+    prompt: str,
+    on_ready: Callable[[], None] | None = None,
+) -> None:
     """Run the clarification step, record its understanding, open its questions.
 
     The understanding is ALWAYS recorded — even when the clarification found no
     ambiguity. It is part of the context the generation LLM receives (its own
-    restatement of the intent and the questions it raised), and it is what lets
-    the operator notice a change request read as a report BEFORE pressing Run.
+    restatement of the intent and the questions it raised). The questions open
+    now (at Run time, never when a prompt is merely added), and answering or
+    skipping them continues with ``on_ready`` (the table regeneration).
     """
     instance = page_instance_url()
     credentials = credentials_for_instance(instance)
@@ -769,7 +773,9 @@ async def _do_clarify(state: dict[str, Any], prompt: str) -> None:
             # Attached so discarding the prompt also drops its read-back.
             pending["understanding"] = {"message": understanding_message, "root": root}
     if understanding.questions:
-        _open_questions_dialog(state, understanding.questions)
+        _open_questions_dialog(state, understanding.questions, on_continue=on_ready)
+    elif on_ready is not None:
+        on_ready()
 
 
 def _add_understanding_bubble(state: dict[str, Any], summary: str, questions: list[Any]) -> Any:
@@ -791,7 +797,11 @@ def _add_understanding_bubble(state: dict[str, Any], summary: str, questions: li
     return root
 
 
-def _open_questions_dialog(state: dict[str, Any], questions: list[Any]) -> None:
+def _open_questions_dialog(
+    state: dict[str, Any],
+    questions: list[Any],
+    on_continue: Callable[[], None] | None = None,
+) -> None:
     """Show the clarifications in their own modal.
 
     The questions use the same checkbox cards as the New task wizard's
@@ -827,28 +837,40 @@ def _open_questions_dialog(state: dict[str, Any], questions: list[Any]) -> None:
                                     }
                                 )
                 with ui.row().classes("uw-dialog-footer no-wrap shrink-0"):
-                    ui.button("Skip", on_click=lambda: _skip_questions(state, dialog)).props("flat no-caps").classes(
-                        "uw-btn-ghost"
-                    )
+                    ui.button(
+                        "Skip",
+                        on_click=lambda: _skip_questions(state, dialog, on_continue),
+                    ).props("flat no-caps").classes("uw-btn-ghost")
                     ui.button(
                         "Send answers",
                         icon="send",
-                        on_click=lambda: _submit_answers(state, dialog, answer_widgets),
+                        on_click=lambda: _submit_answers(state, dialog, answer_widgets, on_continue),
                     ).props("unelevated no-caps color=primary")
-        enter_activates(dialog, lambda: _submit_answers(state, dialog, answer_widgets))
+        enter_activates(dialog, lambda: _submit_answers(state, dialog, answer_widgets, on_continue))
         state["_questions_dialog"] = dialog
     dialog.open()
 
 
-def _skip_questions(state: dict[str, Any], dialog: Any) -> None:
+def _skip_questions(
+    state: dict[str, Any],
+    dialog: Any,
+    on_continue: Callable[[], None] | None = None,
+) -> None:
     """Close the clarifications without folding anything into the request."""
     dialog.close()
     state["_pending_index"] = None
     state["_pending_request"] = None
     _refresh_run_button(state)
+    if on_continue is not None:
+        on_continue()
 
 
-def _submit_answers(state: dict[str, Any], dialog: Any, answer_widgets: list[dict[str, Any]]) -> None:
+def _submit_answers(
+    state: dict[str, Any],
+    dialog: Any,
+    answer_widgets: list[dict[str, Any]],
+    on_continue: Callable[[], None] | None = None,
+) -> None:
     """Fold the answers into the request's bubble (no new assistant turn).
 
     A free-text answer counts on its own: it is the operator's custom
@@ -871,6 +893,8 @@ def _submit_answers(state: dict[str, Any], dialog: Any, answer_widgets: list[dic
     state["_pending_index"] = None
     state["_pending_request"] = None
     _refresh_run_button(state)
+    if on_continue is not None:
+        on_continue()
 
 
 def _update_pending_message(state: dict[str, Any], text: str) -> None:
@@ -982,11 +1006,25 @@ def _run_clicked(
     on_table_changed: Callable[[], None] | None,
     on_run_started: Callable[[], None] | None = None,
 ) -> None:
-    """The Apply button: regenerate the script from the whole chat and reconcile."""
+    """The Apply button: clarify the folded prompt, then regenerate and reconcile.
+
+    Adding a prompt or a fix to the conversation never raises questions by
+    itself. Pressing Apply is the moment the clarification runs; its questions
+    open here, and answering or skipping them continues into the table rebuild.
+    """
     if state["busy"] or not state["dirty"] or not state.get("prompt_rebuild_allowed", True):
         return
     budget = build_budget(_regeneration_estimate(state["run_id"]))
-    _start_run(state, on_table_changed, budget, on_run_started)
+    prompt = build_final_prompt_from_chat(state["history"])
+    _set_busy(state, True, "Reading your request…")
+
+    def on_ready() -> None:
+        _start_run(state, on_table_changed, budget, on_run_started)
+
+    background_tasks.create(
+        _do_clarify(state, prompt, on_ready),
+        name=f"clarify prompt {state['run_id']}",
+    )
 
 
 def _start_run(

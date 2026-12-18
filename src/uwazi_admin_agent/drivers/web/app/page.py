@@ -50,7 +50,7 @@ def _build_page() -> None:
             with ui.button(icon="menu").props("flat round"):
                 with ui.menu():
                     ui.menu_item(
-                        "Advanced…",
+                        "Advanced",
                         lambda: _open_review_bundle_import(page_instance_url()),
                     )
                     ui.menu_item("Provider", provider_dialog)

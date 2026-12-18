@@ -156,15 +156,19 @@ def test_several_corrections_are_numbered_in_one_request() -> None:
     assert "(3 rows)" in request
     assert "Fix 1 of 3" in request and "Fix 3 of 3" in request
     assert request.count("Entity:") == 3
-    # Each row's evidence is present, and the shared instruction is issued ONCE.
     assert "Case a1 (a1)" in request and "Case a3 (a3)" in request
-    assert request.count("do NOT special-case") == 1
+    assert "Why these suggestions are wrong" not in request
+    assert "Change the SCRIPT's logic" not in request
+    assert "do NOT special-case" not in request
 
 
-def test_the_correction_instruction_keeps_the_first_generation_tools_available() -> None:
-    request = correction_request(_correction("a1"))
-    assert "benchmark_extractor" in request
-    assert "author_html_extractor" in request
+def test_the_correction_request_keeps_only_values_and_user_feedback() -> None:
+    request = correction_request(_correction("a1", reason="wrong value"))
+    assert "Current value in Uwazi:" in request
+    assert "Value the current script proposed (incorrect):" in request
+    assert "User feedback:" in request
+    assert "benchmark_extractor" not in request
+    assert "author_html_extractor" not in request
 
 
 def test_merge_corrections_replaces_a_row_flagged_twice_in_place() -> None:

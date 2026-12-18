@@ -213,6 +213,8 @@ tr:hover .row-actions { visibility:visible; }
 .sub-current { max-height:12em; overflow-y:auto; color:var(--uw-ink); }
 .sub-proposed { max-height:8em; overflow-y:auto; color:var(--uw-ink); }
 .sub-values { display:flex; flex-wrap:wrap; gap:4px; }
+.chip-loading { display:inline-flex; align-items:center; gap:3px; margin-left:4px; font-size:11px;
+                color:var(--uw-ink-tertiary); }
 .sub-item-context { margin-top:8px; }
 .sub-item-context .sub-value-label { display:block; margin-bottom:2px; }
 .sub-item-note { margin-top:6px; font-size:11px; color:var(--uw-ink-muted); }
@@ -315,6 +317,10 @@ def _build_page(run_id: str) -> None:
         # and the gate/toast pollers must keep using it even if the session
         # later changes, and another instance's work must never show here.
         "instance_url": instance,
+        # The page's own NiceGUI client, captured at build time: callbacks
+        # triggered while a dialog/card is being deleted must not read
+        # ``context.client`` from a slot that no longer has a parent.
+        "_client": context.client,
         # Instance-bound progress reporter for the gate's live toast.
         "_progress": partial(set_progress, instance),
         "offset": 0,
@@ -518,7 +524,7 @@ def _header_menu(state: dict[str, Any], run_id: str, *, has_script: bool = False
                 _menu_item("code", "Show script", lambda: script_dialog(run_id))
             _menu_item("bug_report", "Show debug bundle", lambda: debug_bundle_dialog(run_id))
             ui.separator()
-            _menu_item("tune", "Advanced…", lambda: review_advanced_dialog(state, run_id))
+            _menu_item("tune", "Advanced", lambda: review_advanced_dialog(state, run_id))
             ui.separator()
             _menu_item("arrow_back", "Back to tasks", lambda: ui.navigate.to(page_link("/app")))
     button.on("click", menu.open)

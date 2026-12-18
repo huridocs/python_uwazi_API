@@ -61,19 +61,22 @@ def test_correction_request_carries_the_row_and_the_operator_explanation() -> No
     assert "Property: Document Ref (document_ref)" in request
     assert "Current value in Uwazi:\n— (empty)" in request
     assert "Value the current script proposed (incorrect):\n2020-01-01" in request
-    assert "Evidence the script recorded for this row:\npage 1: 'Ref. 2020-01-01'" in request
-    assert "Why this suggestion is wrong:\nThat date is the filing date" in request
-    assert "do NOT special-case this entity's sharedId" in request
-
-
-def test_correction_request_without_an_explanation_says_so() -> None:
-    request = correction_request(CORRECTION.model_copy(update={"reason": "  "}))
-    assert "the operator did not explain it" in request
-
-
-def test_correction_request_omits_the_evidence_block_when_there_is_none() -> None:
-    request = correction_request(CORRECTION.model_copy(update={"evidence": ""}))
+    assert "User feedback:\nThat date is the filing date" in request
     assert "Evidence the script recorded for this row" not in request
+    assert "Change the SCRIPT's logic" not in request
+    assert "do NOT special-case this entity's sharedId" not in request
+
+
+def test_correction_request_without_feedback_keeps_only_the_values() -> None:
+    request = correction_request(CORRECTION.model_copy(update={"reason": "  "}))
+    assert "User feedback:" not in request
+    assert "the operator did not explain it" not in request
+
+
+def test_correction_request_omits_evidence_and_extra_prose() -> None:
+    request = correction_request(CORRECTION)
+    assert "Evidence the script recorded for this row" not in request
+    assert "page 1: 'Ref. 2020-01-01'" not in request
 
 
 def test_correction_summary_is_the_attachment_shown_above_the_chat() -> None:

@@ -589,14 +589,12 @@ def test_review_summary_label_pluralizes_and_groups_thousands() -> None:
     assert review_summary_label(10001, 10000) == "10,001 suggestions · 10,000 entities"
 
 
-def test_drift_compact_label_marks_a_window_limited_valid_check() -> None:
-    """A limited check must not read as a full "Up to date" comparison."""
+def test_drift_compact_label_omits_the_limited_suffix_from_up_to_date() -> None:
+    """A limited check still reads as "Up to date"; the detail stays in the tooltip."""
     from uwazi_admin_agent.drivers.web.review_view import drift_compact_label
 
     assert drift_compact_label("valid") == "Up to date"
-    assert drift_compact_label("valid", "limited check: compared the 10,000 most recently edited entities") == (
-        "Up to date (limited)"
-    )
+    assert drift_compact_label("valid", "limited check: compared the 10,000 most recently edited entities") == ("Up to date")
     assert drift_compact_label("error", "no baseline") == "Could not check"
     assert drift_compact_label("drifted", "2 modified") == "Out of date — Sync with Uwazi"
 
@@ -624,7 +622,7 @@ def test_drift_compact_label_names_the_instance_it_is_about() -> None:
             "limited check: compared the 10,000 most recently edited entities",
             instance="upr-info.org",
         )
-        == "Up to date with the Uwazi instance upr-info.org (limited)"
+        == "Up to date with the Uwazi instance upr-info.org"
     )
     # The instance qualifies ONLY the valid verdict; the others keep their label.
     assert drift_compact_label("error", "no baseline", instance="upr-info.org") == "Could not check"

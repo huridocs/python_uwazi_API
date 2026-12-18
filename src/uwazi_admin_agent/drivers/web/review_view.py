@@ -942,8 +942,7 @@ DRIFT_STATUS_COLORS: dict[str, str] = {
 }
 
 # Marks the detail of a VALID verdict that could only compare Uwazi's search
-# window. The header's short label appends "(limited)" so a windowed check never
-# reads as a full template comparison; the tooltip keeps the whole sentence.
+# window. The header reads "Up to date"; the tooltip keeps the whole sentence.
 DRIFT_LIMITED_MARKER: str = "limited check:"
 
 # The always-visible header sync action's tooltip. It says what the click does
@@ -1023,9 +1022,8 @@ def drift_compact_label(
     ``Up to date with the Uwazi instance upr-info.org`` — because two open
     windows on two instances look identical and a bare "Up to date" does not
     say which Uwazi the table matches. A limited VALID check (a template
-    larger than Uwazi's 10,000-hit search window) keeps its "(limited)" marker:
-    the check did run and did find no recent changes, but it compared only the
-    recently edited prefix instead of failing outright with "Could not check".
+    larger than Uwazi's 10,000-hit search window) still reads as up to date;
+    its full limited-check note stays in the tooltip.
 
     A DRIFTED verdict names what changed and what to do about it — the counts
     plus "Sync with Uwazi" — instead of a bare "Out of date · checked 13:31"
@@ -1033,10 +1031,7 @@ def drift_compact_label(
     actually changed. Legacy verdicts without counts keep the plain label.
     """
     if status == "valid":
-        label = f"Up to date with the Uwazi instance {instance}" if instance else "Up to date"
-        if (detail or "").startswith(DRIFT_LIMITED_MARKER):
-            return f"{label} (limited)"
-        return label
+        return f"Up to date with the Uwazi instance {instance}" if instance else "Up to date"
     if status == "drifted":
         summary = drift_change_summary(counts)
         if not can_sync:

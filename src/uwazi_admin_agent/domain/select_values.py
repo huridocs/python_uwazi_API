@@ -44,6 +44,79 @@ def labels_of(value: Any) -> list[str]:
     return labels
 
 
+def labels_by_id(ids_by_label: dict[str, str]) -> dict[str, str]:
+    """``{value id: display label}`` for one thesaurus catalog (pure).
+
+    Mirrors :func:`catalog_labels`: a grouped value exposed under both its child
+    and qualified spellings keeps the qualified spelling, while the first
+    spelling wins otherwise.
+    """
+    label_by_id: dict[str, str] = {}
+    for label, value_id in ids_by_label.items():
+        if value_id not in label_by_id or (": " in label and ": " not in label_by_id[value_id]):
+            label_by_id[value_id] = label
+    return label_by_id
+
+
+def _value_items(value: Any) -> list[Any]:
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, (str, int, float)):
+        return [value]
+    if isinstance(value, (list, tuple, set)):
+        return list(value)
+    return []
+
+
+def select_display_labels(
+    value: Any,
+    ids_by_label: dict[str, str] | None = None,
+    *,
+    catalog_loading: bool = False,
+) -> list[tuple[str, bool]]:
+    """``(display text, waiting for label)`` for select/multiselect values (pure).
+
+    A stored value that already carries its thesaurus ``label`` displays it. A
+    value carrying only a thesaurus id is mapped through ``ids_by_label``; until
+    that catalog has loaded the raw id is shown and marked pending so the UI can
+    show a spinner. Once the catalog is loaded an unknown id stays visible as
+    the raw id without a permanent spinner.
+    """
+    by_id = labels_by_id(ids_by_label or {})
+    entries: list[tuple[str, bool]] = []
+    for item in _value_items(value):
+        raw_id: str | None = None
+        explicit: str | None = None
+        if isinstance(item, dict):
+            raw_value = item.get("value")
+            if raw_value is not None:
+                raw_id = str(raw_value)
+            raw_label = item.get("label")
+            if raw_label is not None and str(raw_label).strip():
+                explicit = str(raw_label)
+            if explicit is not None and raw_id is not None and explicit == raw_id:
+                explicit = None
+        else:
+            text = str(item)
+            if text:
+                explicit = text
+        if explicit is not None:
+            if explicit in by_id:
+                entries.append((by_id[explicit], False))
+            else:
+                entries.append((explicit, False))
+            continue
+        if raw_id:
+            resolved = by_id.get(raw_id)
+            if resolved is not None:
+                entries.append((resolved, False))
+            else:
+                entries.append((raw_id, bool(catalog_loading)))
+    return entries
+
+
 def accepted_values(proposal: Any, rejected: list[str]) -> list[str]:
     """``labels_of(proposal)`` minus ``rejected``; order preserved, duplicates
     collapsed (first occurrence wins) because Uwazi de-duplicates a multiselect
@@ -306,8 +379,10 @@ __all__ = [
     "all_values_rejected",
     "catalog_labels",
     "effective_selection",
+    "labels_by_id",
     "labels_of",
     "resolve_select_entries",
+    "select_display_labels",
     "select_value_entries",
     "select_value_envelope",
     "unpredicted_values",

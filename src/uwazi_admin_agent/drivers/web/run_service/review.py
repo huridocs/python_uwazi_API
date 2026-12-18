@@ -272,6 +272,27 @@ def select_value_catalog(
     return ids
 
 
+def select_value_catalog_cached(
+    url: str,
+    user: str,
+    template_name: str | None,
+    property_name: str | None,
+) -> tuple[dict[str, str], bool]:
+    """Read the thesaurus catalog cache without fetching: ``(map, loaded)``.
+
+    ``loaded`` is False only before the first lookup for this property has
+    run. The review table uses it to show an id with a loading indicator while
+    a background task warms the catalog.
+    """
+    if not template_name or not property_name:
+        return {}, True
+    key = (url, user, template_name, property_name)
+    cached = _SELECT_CATALOG.get(key)
+    if cached is None:
+        return {}, False
+    return cached, True
+
+
 def relationship_titles_for(
     url: str,
     shared_ids: list[str],

@@ -5,6 +5,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = "/static/pdfjs/pdf.worker.mjs";
 // The scale a fresh document opens at. The zoom controls express their label
 // as a percentage OF THIS scale, so "100%" means "the familiar default size".
 const DEFAULT_SCALE = 1.4;
+// A fresh document opens at 125% of the familiar default size.
+const INITIAL_ZOOM = 1.25;
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 5.0;
 const ZOOM_STEP = 1.25;
@@ -24,7 +26,7 @@ function documentUrl() {
 }
 
 let pdf = null;
-let scale = DEFAULT_SCALE;
+let scale = DEFAULT_SCALE * INITIAL_ZOOM;
 // Each re-render takes a token; a newer zoom invalidates the loop of the one
 // still in flight, so a fast double-click cannot append pages twice. The
 // in-flight page render is cancelled too, so a zoom does not wait for a stale

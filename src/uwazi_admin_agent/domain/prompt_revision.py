@@ -29,23 +29,6 @@ CORRECTION_HEADING: str = "## Incorrect suggestion to fix"
 # with the prompt: the generator must revise that script, not start over.
 PREVIOUS_SCRIPT_HEADING: str = "## Current script (revise it, do not start over)"
 
-# What the trailing instruction asks for: a GENERAL rule, never a one-row hack. It also
-# keeps the generation turn on the SAME authoring path as the first generation: the
-# operator is adding information, so the improved script must be re-derived with the
-# same tools (schema reads, extractor authoring, the benchmark) rather than patched.
-_CORRECTION_INSTRUCTION: str = (
-    "Change the SCRIPT's logic so it stops producing this value. Fix the general rule the "
-    "script follows — do NOT special-case this entity's sharedId — and keep every other "
-    "value the script already produces. Use the run's current script as the starting point "
-    "and change only what this correction requires. Follow the same authoring logic as the "
-    "first generation: you may call the SAME tools again (peek_entity_files, "
-    "peek_segmentation_by_entity, peek_url_text, author_html_extractor and "
-    "benchmark_extractor) to verify and improve the extraction strategy — the operator is "
-    "giving you MORE information, so the result must get better, not worse. Benchmark any "
-    "re-authored extractor against the known values before emitting the full improved "
-    "script."
-)
-
 
 class SuggestionCorrection(BaseModel):
     """One review row the operator flagged as wrong, plus their explanation.
@@ -250,14 +233,11 @@ def correction_summary(correction: SuggestionCorrection) -> str:
 def correction_request(correction: SuggestionCorrection) -> str:
     """The operator request that opens the fix turn (pure).
 
-    It carries everything the generation LLM needs to understand the defect —
-    the entity, the template/property, Uwazi's current value, the value the
-    script proposed — plus the operator's explanation when they gave one. The
-    closing instruction asks for a general rule, because a correction that only
-    patches one entity leaves the rest of the table broken.
+    It carries the row values and the operator's feedback only; the generation
+    prompt supplies its own revision instructions, so the chat bubble stays
+    readable instead of repeating them.
     """
-    sections: list[str] = [CORRECTION_HEADING, _correction_body(correction), "", _CORRECTION_INSTRUCTION]
-    return "\n".join(sections)
+    return "\n".join([CORRECTION_HEADING, _correction_body(correction)])
 
 
 def correction_key(correction: SuggestionCorrection) -> tuple[str, str, str]:
@@ -304,8 +284,7 @@ def combined_correction_request(corrections: list[SuggestionCorrection]) -> str:
     The operator can flag several wrong suggestions before regenerating: each
     is added to the chat's pending fixes, and they are sent together so ONE
     regeneration fixes them all. A single correction keeps the exact text of
-    :func:`correction_request`; several are numbered under one heading with the
-    same shared closing instruction.
+    :func:`correction_request`; several are numbered under one heading.
     """
     if not corrections:
         return ""
@@ -314,14 +293,12 @@ def combined_correction_request(corrections: list[SuggestionCorrection]) -> str:
     sections: list[str] = [f"{CORRECTION_HEADING} ({len(corrections)} rows)"]
     for index, correction in enumerate(corrections, start=1):
         sections.extend(["", f"### Fix {index} of {len(corrections)}", _correction_body(correction)])
-    sections.extend(["", "Why these suggestions are wrong:", "(see each fix above)", "", _CORRECTION_INSTRUCTION])
     return "\n".join(sections)
 
 
 def _correction_body(correction: SuggestionCorrection) -> str:
-    """One correction's evidence block, without the heading or instructions (pure)."""
+    """One correction's values and operator feedback, without extra prose (pure)."""
     title = (correction.entity_title or "").strip() or correction.shared_id
-    reason = correction.reason.strip() or "(the operator did not explain it; infer the cause from this row)"
     lines: list[str] = [
         f"Entity: {title} ({correction.shared_id})",
         f"Template: {correction.template_name or '(unknown)'}",
@@ -334,10 +311,9 @@ def _correction_body(correction: SuggestionCorrection) -> str:
         "Value the current script proposed (incorrect):",
         correction.proposed_value or "— (empty)",
     ]
-    evidence = correction.evidence.strip()
-    if evidence:
-        lines.extend(["", "Evidence the script recorded for this row:", evidence])
-    lines.extend(["", "Why this suggestion is wrong:", reason])
+    reason = correction.reason.strip()
+    if reason:
+        lines.extend(["", "User feedback:", reason])
     return "\n".join(lines)
 
 

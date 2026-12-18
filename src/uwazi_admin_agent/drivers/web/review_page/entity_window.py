@@ -19,11 +19,9 @@ from uwazi_admin_agent.domain.relationship_values import (
     render_relationship,
 )
 from uwazi_admin_agent.domain.select_values import (
-    ALL_VALUES_REJECTED_REASON,
     MULTISELECT_TYPE,
-    catalog_labels,
     effective_selection,
-    labels_of,
+    select_display_labels,
     unpredicted_values,
     value_options,
 )
@@ -87,6 +85,7 @@ from uwazi_admin_agent.drivers.web.run_service import (
     revert_entity_rows,
     revert_suboperation,
     select_value_catalog,
+    select_value_catalog_cached,
     set_selected_values,
     validation_summary,
 )
@@ -466,7 +465,7 @@ def _viewer_src(state: dict[str, Any], shared_id: str, language: str) -> str:
         f"&sid={quote(shared_id, safe='')}"
         f"&lang={quote(language, safe='')}"
     )
-    return f"/static/pdfjs/review_viewer.html?src={quote(document_url, safe='')}&v=2"
+    return f"/static/pdfjs/review_viewer.html?src={quote(document_url, safe='')}&v=3"
 
 
 async def _render_segmentation_fallback(
@@ -890,17 +889,41 @@ def _apply_summary_lines(
     return lines
 
 
+def _multivalue_display(
+    values: Any,
+    property_type: str | None,
+    titles: dict[str, str] | None = None,
+    ids_by_label: dict[str, str] | None = None,
+    *,
+    catalog_loading: bool = False,
+) -> list[tuple[str, bool]]:
+    """``(label, label_loading)`` for a fix-list value (pure)."""
+    if property_type in (SELECT_TYPE, MULTISELECT_TYPE):
+        return select_display_labels(values, ids_by_label, catalog_loading=catalog_loading)
+    if property_type == RELATIONSHIP_TYPE:
+        return [(render_relationship([shared_id], titles), False) for shared_id in relationship_selection(values, [], None)]
+    return []
+
+
 def _multivalue_labels(
     values: Any,
     property_type: str | None,
     titles: dict[str, str] | None = None,
+    ids_by_label: dict[str, str] | None = None,
+    *,
+    catalog_loading: bool = False,
 ) -> list[str]:
-    """The labels of a multi-valued value (multiselect or relationship), in order (pure)."""
-    if property_type == MULTISELECT_TYPE:
-        return labels_of(values)
-    if property_type == RELATIONSHIP_TYPE:
-        return [render_relationship([shared_id], titles) for shared_id in relationship_selection(values, [], None)]
-    return []
+    """The labels of a fix-list value (select, multiselect or relationship), in order (pure)."""
+    return [
+        label
+        for label, _pending in _multivalue_display(
+            values,
+            property_type,
+            titles,
+            ids_by_label,
+            catalog_loading=catalog_loading,
+        )
+    ]
 
 
 def _entity_multivalue_value_label(
@@ -909,22 +932,46 @@ def _entity_multivalue_value_label(
     property_type: str | None,
     titles: dict[str, str] | None,
     classes: str,
+    *,
+    highlight: list[str] | None = None,
+    ids_by_label: dict[str, str] | None = None,
+    catalog_loading: bool = False,
 ) -> None:
-    """A frozen/current value line, rendering multi-valued labels as pills (UI).
+    """A frozen/current value block on its own lines, with pills for fix-list values (UI).
 
-    A long multiselect value is a wall of comma-separated labels; one wrapping
-    pill per label keeps it scannable in the detail window.
+    The label sits above the actual value (a long multiselect value is a wall
+    of comma-separated labels; one wrapping pill per label keeps it scannable).
+    A pill whose label is also part of the suggestion gets a green background.
+    An id waiting for its thesaurus label shows the id followed by a spinner.
     """
-    labels = _multivalue_labels(values, property_type, titles)
-    if not labels:
-        _entity_value_label(f"{prefix}: {_render_value(values, property_type, titles)}", classes)
-        return
-    with ui.row().classes("items-center flex-wrap gap-1"):
+    entries = _multivalue_display(
+        values,
+        property_type,
+        titles,
+        ids_by_label,
+        catalog_loading=catalog_loading,
+    )
+    with ui.column().classes("gap-1 w-full"):
         ui.label(f"{prefix}:").classes(classes)
-        for label in labels:
-            ui.badge(label).props("outline color=grey-8 rounded").classes("text-caption").style(
-                "white-space: normal; overflow-wrap: anywhere; word-break: break-word; text-align: left"
-            )
+        if not entries:
+            _entity_value_label(_render_value(values, property_type, titles), classes)
+            return
+        suggested = set(highlight or [])
+        with ui.row().classes("items-center flex-wrap gap-1"):
+            for label, pending in entries:
+                with ui.row().classes("items-center gap-1 no-wrap"):
+                    badge = ui.badge(label)
+                    if label in suggested:
+                        badge.props("color=green-2 text-color=green-10 rounded")
+                    else:
+                        badge.props("outline color=grey-8 rounded")
+                    badge.classes("text-caption").style(
+                        "white-space: normal; overflow-wrap: anywhere; word-break: break-word; text-align: left"
+                    )
+                    if pending:
+                        ui.label("(loading label").classes("text-caption text-grey-7")
+                        ui.spinner(size="12px", color="grey-8")
+                        ui.label(")").classes("text-caption text-grey-7")
 
 
 def _entity_value_label(text: str, classes: str) -> None:
@@ -936,6 +983,13 @@ def _entity_value_label(text: str, classes: str) -> None:
     widening the pane.
     """
     ui.label(text).classes(classes).style("white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word")
+
+
+def _entity_labelled_value(label: str, value: str, classes: str) -> None:
+    """A label on its own line with the actual value below it (UI)."""
+    with ui.column().classes("gap-1 w-full"):
+        ui.label(f"{label}:").classes(classes)
+        _entity_value_label(value, classes)
 
 
 def _entity_context_label(
@@ -998,6 +1052,241 @@ def _suggestion_correction(
         op=suggestion.op,
         detail_key=suggestion.detail_key,
     )
+
+
+def _feedback_value_options(
+    suggestion: Suggestion,
+    property_type: str | None,
+    titles: dict[str, str] | None = None,
+    ids_by_label: dict[str, str] | None = None,
+    *,
+    catalog_loading: bool = False,
+) -> list[dict[str, Any]]:
+    """The selectable feedback values for one multivalue suggestion (pure).
+
+    The union of the current/frozen values and the proposed values, in order,
+    each marked with the side(s) it appears on so the modal can label it.
+    """
+    options: list[dict[str, Any]] = []
+    index: dict[str, dict[str, Any]] = {}
+    for side, values in (
+        ("current", suggestion.current_value),
+        ("suggestion", suggestion.proposed_value),
+    ):
+        for label in _multivalue_labels(
+            values,
+            property_type,
+            titles,
+            ids_by_label,
+            catalog_loading=catalog_loading,
+        ):
+            if not label:
+                continue
+            existing = index.get(label)
+            if existing is None:
+                existing = {
+                    "label": label,
+                    "in_current": False,
+                    "in_suggestion": False,
+                }
+                index[label] = existing
+                options.append(existing)
+            existing[f"in_{side}"] = True
+    return options
+
+
+def _filter_multivalue_correction(
+    correction: SuggestionCorrection,
+    suggestion: Suggestion,
+    property_type: str | None,
+    titles: dict[str, str] | None,
+    selected_labels: list[str],
+    ids_by_label: dict[str, str] | None = None,
+    *,
+    catalog_loading: bool = False,
+) -> SuggestionCorrection:
+    """Narrow a multivalue correction to ONLY the selected values (pure).
+
+    The feedback bubble then names the values the operator chose to explain
+    and leaves every other current/frozen value or suggestion out of it.
+    """
+    chosen = set(selected_labels)
+    current = [
+        label
+        for label in _multivalue_labels(
+            suggestion.current_value,
+            property_type,
+            titles,
+            ids_by_label,
+            catalog_loading=catalog_loading,
+        )
+        if label in chosen
+    ]
+    proposed = [
+        label
+        for label in _multivalue_labels(
+            suggestion.proposed_value,
+            property_type,
+            titles,
+            ids_by_label,
+            catalog_loading=catalog_loading,
+        )
+        if label in chosen
+    ]
+    return correction.model_copy(
+        update={
+            "current_value": ", ".join(current) if current else "— (not part of this feedback)",
+            "proposed_value": ", ".join(proposed) if proposed else "— (not part of this feedback)",
+        }
+    )
+
+
+def _suggestion_for_correction(
+    suggestions: list[Suggestion],
+    correction: SuggestionCorrection,
+) -> Suggestion | None:
+    """Find the source suggestion behind one correction (pure lookup)."""
+    if correction.suggestion_id is not None:
+        for suggestion in suggestions:
+            if suggestion.id == correction.suggestion_id:
+                return suggestion
+    for suggestion in suggestions:
+        if (
+            suggestion.shared_id == correction.shared_id
+            and suggestion.language == correction.language
+            and suggestion.property_name == correction.property_name
+        ):
+            return suggestion
+    return None
+
+
+def _fix_prompt_for_row(
+    state: dict[str, Any],
+    correction: SuggestionCorrection,
+    suggestion: Suggestion | None,
+    property_type: str | None,
+    titles: dict[str, str] | None,
+) -> None:
+    """Open the prompt fix; multivalue rows choose which values it covers first."""
+    if suggestion is not None and property_type in (MULTISELECT_TYPE, RELATIONSHIP_TYPE):
+        ids_by_label, loaded = _suggestion_catalog(suggestion)
+        catalog_loading = not loaded
+        options = _feedback_value_options(
+            suggestion,
+            property_type,
+            titles,
+            ids_by_label,
+            catalog_loading=catalog_loading,
+        )
+        if options:
+            _open_feedback_values_dialog(
+                state,
+                correction,
+                suggestion,
+                property_type,
+                titles,
+                options,
+                ids_by_label,
+                catalog_loading,
+            )
+            return
+    _fix_prompt_clicked(state, correction)
+
+
+def _open_feedback_values_dialog(
+    state: dict[str, Any],
+    correction: SuggestionCorrection,
+    suggestion: Suggestion,
+    property_type: str | None,
+    titles: dict[str, str] | None,
+    options: list[dict[str, Any]],
+    ids_by_label: dict[str, str] | None = None,
+    catalog_loading: bool = False,
+) -> None:
+    """Select which multivalue options the prompt feedback should mention (UI)."""
+    from uwazi_admin_agent.drivers.web.task_dialogs import enter_activates, modal_header
+
+    client = state.get("_client") or context.client
+    with client.layout:
+        with ui.dialog() as dialog, ui.card().classes("w-full max-w-xl uw-dialog"):
+            modal_header(dialog, "Select values for the feedback")
+            ui.label(
+                "Choose the values this correction should cover. Other current, frozen or suggested "
+                "values are left out so the feedback stays focused."
+            ).classes("text-body2 text-grey-7")
+            with ui.column().classes("w-full gap-1 q-my-sm"):
+                boxes: list[tuple[dict[str, Any], Any]] = []
+                for option in options:
+                    with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                        checkbox = ui.checkbox(option["label"]).props("dense").classes("min-w-0")
+                        if option["in_current"]:
+                            ui.badge("Frozen" if suggestion.is_validation else "Current").props(
+                                "outline color=grey-7"
+                            ).classes("text-caption")
+                        if option["in_suggestion"]:
+                            ui.badge("Suggestion").props("outline color=teal-8").classes("text-caption")
+                    boxes.append((option, checkbox))
+            with ui.row().classes("uw-dialog-footer no-wrap"):
+                ui.button("Cancel", on_click=dialog.close).props("flat no-caps").classes("uw-btn-ghost")
+                ui.button(
+                    "Continue",
+                    icon="check",
+                    on_click=lambda: _submit_feedback_values(
+                        state,
+                        dialog,
+                        correction,
+                        suggestion,
+                        property_type,
+                        titles,
+                        boxes,
+                        ids_by_label,
+                        catalog_loading,
+                    ),
+                ).props("unelevated no-caps color=primary")
+    enter_activates(
+        dialog,
+        lambda: _submit_feedback_values(
+            state,
+            dialog,
+            correction,
+            suggestion,
+            property_type,
+            titles,
+            boxes,
+            ids_by_label,
+            catalog_loading,
+        ),
+    )
+    dialog.open()
+
+
+def _submit_feedback_values(
+    state: dict[str, Any],
+    dialog: Any,
+    correction: SuggestionCorrection,
+    suggestion: Suggestion,
+    property_type: str | None,
+    titles: dict[str, str] | None,
+    boxes: list[tuple[dict[str, Any], Any]],
+    ids_by_label: dict[str, str] | None = None,
+    catalog_loading: bool = False,
+) -> None:
+    """Apply the chosen values and continue into the prompt chat."""
+    selected = [option["label"] for option, box in boxes if box.value]
+    if not selected:
+        ui.notify("Select at least one value first", type="warning")
+        return
+    dialog.close()
+    filtered = _filter_multivalue_correction(
+        correction,
+        suggestion,
+        property_type,
+        titles,
+        selected,
+        ids_by_label,
+        catalog_loading=catalog_loading,
+    )
+    _fix_prompt_clicked(state, filtered)
 
 
 def _fix_prompt_clicked(state: dict[str, Any], correction: SuggestionCorrection) -> None:
@@ -1124,17 +1413,35 @@ def _entity_suggestions(
                                 sub_label(s, resolved),
                             ),
                         ).props("flat dense color=indigo").tooltip("Revert this property to its backup value")
+            ids_by_label, catalog_loaded = _select_catalog_state(suggestion)
+            catalog_loading = not catalog_loaded
             if suggestion.op == MATCHED_OP:
                 property_type = property_types.get(suggestion.property_name or "")
+                suggested_labels = _multivalue_labels(
+                    suggestion.proposed_value,
+                    property_type,
+                    titles,
+                    ids_by_label,
+                    catalog_loading=catalog_loading,
+                )
                 _entity_multivalue_value_label(
                     "Current value in Uwazi",
                     suggestion.current_value,
                     property_type,
                     titles,
                     "text-body2 text-grey-7",
+                    highlight=suggested_labels,
+                    ids_by_label=ids_by_label,
+                    catalog_loading=catalog_loading,
                 )
-                _entity_value_label(
-                    f"Suggested value: {_render_value(suggestion.proposed_value, property_type, titles)}",
+                suggested_text = (
+                    ", ".join(suggested_labels)
+                    if property_type in (SELECT_TYPE, MULTISELECT_TYPE)
+                    else _render_value(suggestion.proposed_value, property_type, titles)
+                )
+                _entity_labelled_value(
+                    "Suggested value",
+                    suggested_text,
                     "text-body2 text-teal-9",
                 )
             if suggestion.op == SKIPPED_OP:
@@ -1149,6 +1456,15 @@ def _entity_suggestions(
                         property_type,
                         titles,
                         "text-body2 text-grey-7",
+                        highlight=_multivalue_labels(
+                            suggestion.proposed_value,
+                            property_type,
+                            titles,
+                            ids_by_label,
+                            catalog_loading=catalog_loading,
+                        ),
+                        ids_by_label=ids_by_label,
+                        catalog_loading=catalog_loading,
                     )
                     _entity_value_label("Suggestion: — (nothing was proposed)", "text-body2 text-teal-9")
                     _entity_value_label(f"Why: {skip_reason_label(suggestion.skip_reason)}", "text-body2 text-grey-7")
@@ -1166,76 +1482,55 @@ def _entity_suggestions(
                     )
             if suggestion.op in PROPERTY_OPS:
                 property_type = property_types.get(suggestion.property_name or "")
-                current_label = "Frozen value (test set)" if suggestion.is_validation else "Current value"
-                _entity_multivalue_value_label(
-                    current_label,
-                    suggestion.current_value,
-                    property_type,
-                    titles,
-                    "text-body2 text-grey-7",
-                )
-                if property_type == RELATIONSHIP_TYPE:
-                    from .value_pickers import relationship_picker
+                if property_type in (MULTISELECT_TYPE, RELATIONSHIP_TYPE):
+                    from .value_pickers import multivalue_review_panel
 
-                    relationship_picker(state, suggestion, titles, _suggestion_is_runnable(suggestion))
-                elif property_type == SELECT_TYPE:
-                    from .value_pickers import select_catalog, single_select_picker
-
-                    selected = effective_selection(
-                        suggestion.proposed_value, suggestion.rejected_values, suggestion.selected_values
-                    )
-                    single_select_picker(
+                    multivalue_review_panel(
                         state,
                         suggestion,
-                        select_catalog(suggestion),
-                        selected,
+                        property_type,
+                        titles,
                         _suggestion_is_runnable(suggestion),
+                        ids_by_label,
+                        catalog_loading=catalog_loading,
                     )
-                elif property_type == MULTISELECT_TYPE:
-                    selected = effective_selection(
-                        suggestion.proposed_value, suggestion.rejected_values, suggestion.selected_values
-                    )
-                    available = catalog_labels(_select_catalog_map(suggestion))
-                    options = value_options(
-                        suggestion.proposed_value,
-                        suggestion.rejected_values,
-                        selected,
-                        available,
-                    )
-                    # A row discarded BY the value mechanism stays editable
-                    # (picking a value back is exactly the review loop); every
-                    # other non-runnable state is read-only.
-                    editable = _suggestion_is_runnable(suggestion) or suggestion.discard_reason == ALL_VALUES_REJECTED_REASON
-                    from .value_pickers import searchable_select
-
-                    picker = searchable_select(
-                        {option["label"]: _option_text(option) for option in options},
-                        multiple=True,
-                        value=selected,
-                        label="Values",
-                        on_change=lambda e, s=suggestion: _set_selection(
-                            state,
-                            s,
-                            list(e.value) if isinstance(e.value, list) else [],
-                        ),
-                    )
-                    if not editable:
-                        picker.disable()
-                    if not available:
-                        _entity_value_label(
-                            "Could not read this property's thesaurus — only the recommended values are listed.",
-                            "text-caption text-grey-7",
-                        )
-                    elif len(options) > 100:
-                        _entity_value_label(
-                            f"{len(options):,} labels available — type in the field to search and add any of them.",
-                            "text-caption text-grey-7",
-                        )
                 else:
-                    _entity_value_label(
-                        f"Suggested value: {_render_value(suggestion.proposed_value, property_type, titles)}",
-                        "text-body2",
+                    current_label = "Frozen value (test set)" if suggestion.is_validation else "Current value"
+                    _entity_multivalue_value_label(
+                        current_label,
+                        suggestion.current_value,
+                        property_type,
+                        titles,
+                        "text-body2 text-grey-7",
+                        highlight=_multivalue_labels(
+                            suggestion.proposed_value,
+                            property_type,
+                            titles,
+                            ids_by_label,
+                            catalog_loading=catalog_loading,
+                        ),
+                        ids_by_label=ids_by_label,
+                        catalog_loading=catalog_loading,
                     )
+                    if property_type == SELECT_TYPE:
+                        from .value_pickers import select_catalog, single_select_picker
+
+                        selected = effective_selection(
+                            suggestion.proposed_value, suggestion.rejected_values, suggestion.selected_values
+                        )
+                        single_select_picker(
+                            state,
+                            suggestion,
+                            select_catalog(suggestion),
+                            selected,
+                            _suggestion_is_runnable(suggestion),
+                        )
+                    else:
+                        _entity_labelled_value(
+                            "Suggested value",
+                            _render_value(suggestion.proposed_value, property_type, titles),
+                            "text-body2",
+                        )
                 if suggestion.context:
                     _entity_context_label(
                         "Input text the suggestion was read from:",
@@ -1260,13 +1555,15 @@ def _entity_suggestions(
             _entity_structural_card(detail)
     corrections = [_suggestion_correction(s, resolved, property_types, titles) for s in suggestions if _can_fix_prompt(s)]
     if corrections or suggestions:
-        _entity_fix_prompt_button(state, corrections, suggestions)
+        _entity_fix_prompt_button(state, corrections, suggestions, property_types, titles)
 
 
 def _entity_fix_prompt_button(
     state: dict[str, Any],
     corrections: list[SuggestionCorrection],
     suggestions: list[Suggestion] | None = None,
+    types: dict[str, str] | None = None,
+    titles: dict[str, str] | None = None,
 ) -> None:
     """The window's ONE "Fix the prompt" action: a grey button floating at the
     bottom right of the screen, above every suggestion card, so the correction
@@ -1284,11 +1581,19 @@ def _entity_fix_prompt_button(
         )
     ):
         _entity_validation_button(state, suggestions or [])
+
+        def _open(correction: SuggestionCorrection) -> None:
+            suggestion = _suggestion_for_correction(suggestions or [], correction)
+            property_type = (types or {}).get(
+                (suggestion.property_name if suggestion is not None else None) or correction.property_name or ""
+            )
+            _fix_prompt_for_row(state, correction, suggestion, property_type, titles)
+
         if len(corrections) == 1:
             ui.button(
                 "Fix the prompt",
                 icon="edit_note",
-                on_click=lambda: _fix_prompt_clicked(state, corrections[0]),
+                on_click=lambda c=corrections[0]: _open(c),
             ).props("unelevated color=grey-8 size=md").tooltip(
                 "Explain why this value is wrong; the prompt is updated when the task is rebuilt"
             )
@@ -1301,7 +1606,7 @@ def _entity_fix_prompt_button(
                 for correction in corrections:
                     ui.item(
                         correction.property_label or correction.property_name or "(row)",
-                        on_click=lambda c=correction: _fix_prompt_clicked(state, c),
+                        on_click=lambda c=correction: _open(c),
                     ).props("clickable").tooltip("Flag this value as wrong")
 
 
@@ -1490,8 +1795,8 @@ def _entity_structural_card(detail: dict[str, Any]) -> None:
             with ui.row().classes("items-center no-wrap gap-1"):
                 ui.badge(detail["match"]).props(f"color={detail['match_color']}")
                 ui.badge(detail["status"]).props(f"color={detail['status_color']}")
-        _entity_value_label(f"Current value: {detail['current']}", "text-body2 text-grey-7")
-        _entity_value_label(f"Suggested value: {detail['proposed']}", "text-body2")
+        _entity_labelled_value("Current value", detail["current"], "text-body2 text-grey-7")
+        _entity_labelled_value("Suggested value", detail["proposed"], "text-body2")
 
 
 def _navigation_pairs(state: dict[str, Any]) -> list[tuple[str, str | None]]:
@@ -1689,42 +1994,30 @@ async def _revert_entity_rows(state: dict[str, Any], shared_id: str, client: Any
             _refresh_entity_window(state)
 
 
-def _option_text(option: dict[str, Any]) -> str:
-    """The picker's DISPLAY text for one option (pure): the raw label, marked when recommended.
+def _select_catalog_state(suggestion: Suggestion) -> tuple[dict[str, str], bool]:
+    """``({label: value id}, loaded)`` for the row's thesaurus (cache read only)."""
+    if not suggestion.template_name or not suggestion.property_name:
+        return {}, True
+    url = page_instance_url()
+    credentials = credentials_for_instance(url)
+    if credentials is None:
+        return {}, True
+    return select_value_catalog_cached(
+        url,
+        credentials.user,
+        suggestion.template_name,
+        suggestion.property_name,
+    )
 
-    The select's option dict is keyed by the raw thesaurus label and this string
-    is only what the widget renders, so the element's ``.value`` — and therefore
-    every persisted selection — never carries the suffix.
-    """
-    return f"{option['label']} (recommended)" if option["recommended"] else str(option["label"])
+
+def _suggestion_catalog(suggestion: Suggestion) -> tuple[dict[str, str], bool]:
+    """The cached thesaurus map for this suggestion's select/multiselect property."""
+    return _select_catalog_state(suggestion)
 
 
 def _select_catalog_map(suggestion: Suggestion) -> dict[str, str]:
     """``{label: value id}`` of the row's thesaurus (best-effort; ``{}`` when unreachable)."""
-    if not suggestion.template_name or not suggestion.property_name:
-        return {}
-    url = page_instance_url()
-    credentials = credentials_for_instance(url)
-    if credentials is None:
-        return {}
-    return select_value_catalog(
-        url,
-        suggestion.template_name,
-        suggestion.property_name,
-        credentials.user,
-        credentials.password,
-        fetch=False,
-    )
-
-
-def _set_selection(state: dict[str, Any], suggestion: Suggestion, selected: list[str] | None) -> None:
-    """Persist the picker's selection for one row (the select's ``on_change`` handler)."""
-    if suggestion.id is None:
-        return
-    background_tasks.create(
-        _set_selection_by_id(state, suggestion.id, selected, context.client),
-        name=f"select values {suggestion.id}",
-    )
+    return _select_catalog_state(suggestion)[0]
 
 
 async def _set_selection_by_id(state: dict[str, Any], row_id: int, selected: list[str] | None, client: Any) -> None:

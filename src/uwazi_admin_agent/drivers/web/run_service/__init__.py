@@ -107,6 +107,7 @@ from .review import (
     restore_ids,
     restore_rows,
     select_value_catalog,
+    select_value_catalog_cached,
     set_rejected_values,
     set_selected_values,
 )
@@ -274,6 +275,7 @@ __all__ = [
     "set_rejected_values",
     "set_selected_values",
     "select_value_catalog",
+    "select_value_catalog_cached",
     "relationship_titles_for",
     "relationship_candidates",
     "relationship_titles_pending",

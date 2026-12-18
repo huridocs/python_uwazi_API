@@ -37,7 +37,11 @@ from uwazi_admin_agent.domain.relationship_values import (
     render_relationship,
     shared_ids_of,
 )
-from uwazi_admin_agent.domain.select_values import MULTISELECT_TYPE, effective_selection, labels_of
+from uwazi_admin_agent.domain.select_values import (
+    MULTISELECT_TYPE,
+    effective_selection,
+    select_display_labels,
+)
 from uwazi_admin_agent.domain.suggestion import (
     CREATE_OPS,
     DISPLAY_ONLY_OPS,
@@ -45,6 +49,7 @@ from uwazi_admin_agent.domain.suggestion import (
     MATCHED_OP,
     MERGE_OPS,
     MOVE_OP,
+    PROPERTY_OPS,
     REVERT_RECREATES_OPS,
     SKIPPED_OP,
     OperationReviewRow,
@@ -451,6 +456,8 @@ def suboperation_row(
     types: dict[str, str] | None = None,
     titles: dict[str, str] | None = None,
     feedback_mark: FeedbackEntry | None = None,
+    select_catalogs: dict[tuple[str | None, str | None], dict[str, str]] | None = None,
+    select_loading: set[tuple[str | None, str | None]] | None = None,
 ) -> dict[str, Any]:
     """One suboperation's table payload (pure). Colors are resolved here, not in Vue.
 
@@ -521,6 +528,12 @@ def suboperation_row(
         if property_type == MULTISELECT_TYPE
         else None
     )
+    select_key = (sub.template_name, sub.property_name)
+    ids_by_label = (select_catalogs or {}).get(select_key) or {}
+    catalog_loading = select_key in (select_loading or ())
+    current_values: list[str] = []
+    current_value_loading: list[bool] = []
+    show_current_values = sub.op in PROPERTY_OPS or sub.op == MATCHED_OP or (sub.op == SKIPPED_OP and sub.is_validation)
     if select_type == "relationship":
         selected = relationship_selection(sub.proposed_value, sub.rejected_values, sub.selected_values)
         proposed_ids = relationship_selection(sub.proposed_value, [], None)
@@ -530,6 +543,10 @@ def suboperation_row(
         # otherwise the operator reads "id-1" beside a "Japan" current value.
         chip_titles = dict(embedded_titles(sub.current_value))
         chip_titles.update({key: title for key, title in (titles or {}).items() if title})
+        if show_current_values:
+            current_values = [
+                render_relationship([shared_id], chip_titles) for shared_id in shared_ids_of(sub.current_value)
+            ]
         if sub.is_validation:
             # A test-set row is scored, never edited: a chip is "in green" only
             # when the proposal is part of the frozen value the score compares
@@ -554,22 +571,63 @@ def suboperation_row(
             )
     else:
         selected = effective_selection(sub.proposed_value, sub.rejected_values, sub.selected_values) if select_type else []
+        selected_display = (
+            [label for label, _pending in select_display_labels(selected, ids_by_label, catalog_loading=catalog_loading)]
+            if select_type
+            else []
+        )
+        if select_type and show_current_values:
+            for label, pending in select_display_labels(
+                sub.current_value,
+                ids_by_label,
+                catalog_loading=catalog_loading,
+            ):
+                if label and label not in current_values:
+                    current_values.append(label)
+                    current_value_loading.append(pending)
         # One chip per DISTINCT proposed label; accepted == the operator's own
         # selection, which may add catalog values and drop proposed ones. A
         # validation row has no operator selection: it is compared against the
         # frozen value instead.
-        proposal_labels: list[str] = []
+        proposal_entries: list[tuple[str, bool]] = []
         if select_type:
-            for label in labels_of(sub.proposed_value):
-                if label not in proposal_labels:
-                    proposal_labels.append(label)
+            for label, pending in select_display_labels(
+                sub.proposed_value,
+                ids_by_label,
+                catalog_loading=catalog_loading,
+            ):
+                if label and label not in [item[0] for item in proposal_entries]:
+                    proposal_entries.append((label, pending))
+        proposal_labels = [label for label, _pending in proposal_entries]
         if sub.is_validation:
-            frozen_labels = set(labels_of(sub.current_value))
-            decisions = [{"label": label, "accepted": label in frozen_labels} for label in proposal_labels]
+            frozen_labels = {
+                label
+                for label, _pending in select_display_labels(
+                    sub.current_value,
+                    ids_by_label,
+                    catalog_loading=catalog_loading,
+                )
+            }
+            decisions = [
+                {
+                    "label": label,
+                    "accepted": label in frozen_labels,
+                    **({"label_loading": True} if pending else {}),
+                }
+                for label, pending in proposal_entries
+            ]
             extra_selection = ""
         else:
-            decisions = [{"label": label, "accepted": label in selected} for label in proposal_labels]
-            extra_selection = ", ".join(label for label in selected if label not in set(proposal_labels))
+            chosen = set(selected_display)
+            decisions = [
+                {
+                    "label": label,
+                    "accepted": label in chosen,
+                    **({"label_loading": True} if pending else {}),
+                }
+                for label, pending in proposal_entries
+            ]
+            extra_selection = ", ".join(label for label in selected_display if label not in set(proposal_labels))
     context_text = _evidence_text(sub)
     context_highlight = build_context_highlight(context_text, [sub.proposed_value, sub.current_value])
     return {
@@ -593,6 +651,10 @@ def suboperation_row(
         "proposed": proposed,
         "current_full": current_full,
         "proposed_full": proposed_full,
+        # A select/multiselect/relationship current (or frozen) value renders
+        # as readable value chips in the expanded panel, like the suggestion.
+        "current_values": current_values,
+        "current_value_loading": current_value_loading,
         # A test-set row's "current" value is the FROZEN label the score
         # compares against, not Uwazi's live value: naming it "Current" made
         # the row read as a stale suggestion. Every other row keeps "Current".
@@ -1093,6 +1155,8 @@ def operation_row(
     types: dict[str, str] | None = None,
     titles: dict[str, str] | None = None,
     feedback_marks: Mapping[int, FeedbackEntry] | None = None,
+    select_catalogs: dict[tuple[str | None, str | None], dict[str, str]] | None = None,
+    select_loading: set[tuple[str | None, str | None]] | None = None,
 ) -> dict[str, Any]:
     """One operation's table payload, with its suboperations (pure).
 
@@ -1143,6 +1207,8 @@ def operation_row(
                 types=types,
                 titles=titles,
                 feedback_mark=marks.get(sub.id) if sub.id is not None else None,
+                select_catalogs=select_catalogs,
+                select_loading=select_loading,
             ),
         )
         for sub in submodels
